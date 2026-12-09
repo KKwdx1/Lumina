@@ -43,10 +43,7 @@ public partial class SettingsWindow : Window
     {
         RefreshAssocStatus();
 
-        var ffmpeg = FfmpegService.FindFfmpegPath();
-        FfmpegStatusText.Text = string.IsNullOrEmpty(ffmpeg)
-            ? "未偵測到 ffmpeg.exe（請放置於 Lumina 資料夾或加入系統 PATH）"
-            : $"已偵測到：{ffmpeg}";
+        RefreshFfmpegStatus();
 
         foreach (ComboBoxItem item in BitrateCombo.Items)
         {
@@ -60,6 +57,50 @@ public partial class SettingsWindow : Window
         HwdecCheck.IsChecked = _settings.HardwareDecoding;
         ConfirmDeleteCheck.IsChecked = _settings.ConfirmBeforeDelete;
         MultiInstanceCheck.IsChecked = _settings.AllowMultipleInstances;
+    }
+
+    private CancellationTokenSource? _downloadCts;
+
+    private void RefreshFfmpegStatus()
+    {
+        var ffmpeg = FfmpegService.FindFfmpegPath();
+        bool found = !string.IsNullOrEmpty(ffmpeg);
+        FfmpegStatusText.Text = found
+            ? $"已偵測到：{ffmpeg}"
+            : "未偵測到 ffmpeg.exe（首次轉 MP3 時將自動下載，或點擊右側立即下載）";
+        DownloadFfmpegBtn.Visibility = found ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private async void DownloadFfmpegBtn_Click(object sender, RoutedEventArgs e)
+    {
+        DownloadFfmpegBtn.IsEnabled = false;
+        DownloadFfmpegBtn.Content = "下載中 0%";
+        FfmpegStatusText.Text = "正在從官方下載 FFmpeg...";
+
+        _downloadCts?.Dispose();
+        _downloadCts = new CancellationTokenSource();
+
+        var (ok, _, msg) = await FfmpegService.EnsureFfmpegAsync(
+            pct => Dispatcher.BeginInvoke(() => DownloadFfmpegBtn.Content = $"下載中 {(int)pct}%"),
+            _downloadCts.Token);
+
+        if (!IsLoaded) return;
+
+        DownloadFfmpegBtn.IsEnabled = true;
+        DownloadFfmpegBtn.Content = "立即下載 FFmpeg";
+        RefreshFfmpegStatus();
+
+        if (!ok)
+        {
+            System.Windows.MessageBox.Show(this, msg, "下載失敗", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        _downloadCts?.Cancel();
+        _downloadCts?.Dispose();
+        base.OnClosed(e);
     }
 
     private void RefreshAssocStatus()

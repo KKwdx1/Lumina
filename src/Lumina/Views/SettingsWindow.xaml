@@ -44,6 +44,7 @@
                                 <ComboBoxItem Content="256 kbps" Tag="256" />
                                 <ComboBoxItem Content="320 kbps" Tag="320" />
                             </ComboBox>
+                            <Button x:Name="DownloadFfmpegBtn" Content="立即下載 FFmpeg" Style="{StaticResource HudButtonStyle}" Click="DownloadFfmpegBtn_Click" Margin="12,0,0,0" Visibility="Collapsed" />
                         </StackPanel>
                     </StackPanel>
                 </Border>

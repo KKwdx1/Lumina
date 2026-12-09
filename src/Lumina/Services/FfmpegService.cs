@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.IO.Compression;
+using System.Net.Http;
 using System.Text.RegularExpressions;
 
 namespace Lumina.Services;
@@ -44,13 +46,23 @@ public static partial class FfmpegService
         return false;
     }
 
+    private const string FfmpegEssentialsZipUrl = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
+    private static readonly SemaphoreSlim DownloadLock = new(1, 1);
+
+    private static string GetAppDataDirectory() =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Lumina");
+
     public static string? FindFfmpegPath()
     {
         // 1. Portable: same folder as Lumina.exe
         var localPath = Path.Combine(AppContext.BaseDirectory, "ffmpeg.exe");
         if (File.Exists(localPath)) return localPath;
 
-        // 2. Fallback: system PATH
+        // 2. User AppData fallback (when app folder is read-only)
+        var appDataPath = Path.Combine(GetAppDataDirectory(), "ffmpeg.exe");
+        if (File.Exists(appDataPath)) return appDataPath;
+
+        // 3. Fallback: system PATH
         var pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
         foreach (var dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
         {
@@ -62,6 +74,129 @@ public static partial class FfmpegService
             catch { }
         }
         return null;
+    }
+
+    internal static string ResolveWritableFfmpegPath(string? preferredDir = null, string? fallbackDir = null)
+    {
+        string primaryDir = preferredDir ?? AppContext.BaseDirectory;
+        try
+        {
+            Directory.CreateDirectory(primaryDir);
+            var probe = Path.Combine(primaryDir, $".ffmpeg_write_test_{Guid.NewGuid():N}");
+            File.WriteAllText(probe, "");
+            File.Delete(probe);
+            return Path.Combine(primaryDir, "ffmpeg.exe");
+        }
+        catch
+        {
+            string secondaryDir = fallbackDir ?? GetAppDataDirectory();
+            Directory.CreateDirectory(secondaryDir);
+            return Path.Combine(secondaryDir, "ffmpeg.exe");
+        }
+    }
+
+    internal static bool ExtractFfmpegFromZip(string zipPath, string destinationExePath)
+    {
+        using var archive = ZipFile.OpenRead(zipPath);
+        var entry = archive.Entries.FirstOrDefault(e =>
+            e.Name.Equals("ffmpeg.exe", StringComparison.OrdinalIgnoreCase) && e.Length > 0);
+        if (entry is null) return false;
+
+        var destDir = Path.GetDirectoryName(destinationExePath)!;
+        Directory.CreateDirectory(destDir);
+        var tempExe = Path.Combine(destDir, $"ffmpeg_{Guid.NewGuid():N}.tmp");
+        try
+        {
+            entry.ExtractToFile(tempExe, overwrite: true);
+            File.Move(tempExe, destinationExePath, overwrite: true);
+            return true;
+        }
+        finally
+        {
+            try { if (File.Exists(tempExe)) File.Delete(tempExe); } catch { }
+        }
+    }
+
+    public static async Task<(bool Success, string? FfmpegPath, string Message)> EnsureFfmpegAsync(
+        Action<double>? onProgress = null,
+        CancellationToken ct = default)
+    {
+        var existing = FindFfmpegPath();
+        if (!string.IsNullOrEmpty(existing))
+            return (true, existing, $"已偵測到：{existing}");
+
+        await DownloadLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            existing = FindFfmpegPath();
+            if (!string.IsNullOrEmpty(existing))
+                return (true, existing, $"已偵測到：{existing}");
+
+            var targetPath = ResolveWritableFfmpegPath();
+            var tempZip = Path.Combine(Path.GetTempPath(), $"lumina_ffmpeg_{Guid.NewGuid():N}.zip");
+
+            try
+            {
+                using var handler = new HttpClientHandler { AllowAutoRedirect = true };
+                using var http = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(10) };
+                http.DefaultRequestHeaders.UserAgent.ParseAdd("LuminaMediaPlayer/1.0");
+
+                using var response = await http.GetAsync(
+                    FfmpegEssentialsZipUrl,
+                    HttpCompletionOption.ResponseHeadersRead,
+                    ct).ConfigureAwait(false);
+                response.EnsureSuccessStatusCode();
+
+                long? totalBytes = response.Content.Headers.ContentLength;
+                await using (var remoteStream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false))
+                await using (var fileStream = new FileStream(tempZip, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+                {
+                    var buffer = new byte[81920];
+                    long totalRead = 0;
+                    int lastReportedPct = -1;
+                    int bytesRead;
+
+                    while ((bytesRead = await remoteStream.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+                    {
+                        await fileStream.WriteAsync(buffer.AsMemory(0, bytesRead), ct).ConfigureAwait(false);
+                        totalRead += bytesRead;
+
+                        if (totalBytes is > 0)
+                        {
+                            double pct = Math.Clamp(totalRead * 100.0 / totalBytes.Value, 0, 100);
+                            int rounded = (int)pct;
+                            if (rounded != lastReportedPct)
+                            {
+                                lastReportedPct = rounded;
+                                onProgress?.Invoke(pct);
+                            }
+                        }
+                    }
+                }
+
+                onProgress?.Invoke(100);
+                if (!ExtractFfmpegFromZip(tempZip, targetPath))
+                    return (false, null, "下載完成，但壓縮檔內找不到 ffmpeg.exe");
+
+                return (true, targetPath, $"已下載並安裝 FFmpeg：{targetPath}");
+            }
+            catch (OperationCanceledException)
+            {
+                return (false, null, "已取消下載 FFmpeg");
+            }
+            catch (Exception ex)
+            {
+                return (false, null, $"下載 FFmpeg 失敗：{ex.Message}");
+            }
+            finally
+            {
+                try { if (File.Exists(tempZip)) File.Delete(tempZip); } catch { }
+            }
+        }
+        finally
+        {
+            DownloadLock.Release();
+        }
     }
 
     public static Task<Mp3ConversionResult> ConvertVideoToMp3Async(

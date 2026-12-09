@@ -180,11 +180,26 @@ public sealed class PlaybackCoordinator : IDisposable
         string targetName = item.FileName;
 
         Interlocked.Increment(ref _activeMp3Jobs);
-        _getHud()?.UpdateMp3Progress(true, targetName, 0);
-        _getHud()?.ShowToast($"開始背景轉 MP3：{targetName}");
-
         try
         {
+            if (string.IsNullOrEmpty(FfmpegService.FindFfmpegPath()))
+            {
+                _getHud()?.UpdateMp3Progress(true, "正在下載 FFmpeg...", 0);
+                _getHud()?.ShowToast("首次使用轉 MP3，正在自動下載 FFmpeg...");
+
+                var dl = await FfmpegService.EnsureFfmpegAsync(
+                    pct => _dispatcher.BeginInvoke(() => _getHud()?.UpdateMp3Progress(true, "下載 FFmpeg 中", pct)));
+
+                if (!dl.Success)
+                {
+                    _getHud()?.ShowToast(dl.Message);
+                    return;
+                }
+            }
+
+            _getHud()?.UpdateMp3Progress(true, targetName, 0);
+            _getHud()?.ShowToast($"開始背景轉 MP3：{targetName}");
+
             var res = await FfmpegService.ConvertVideoToMp3Async(
                 targetPath,
                 _settings.Mp3BitrateKbps,
