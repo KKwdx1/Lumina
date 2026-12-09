@@ -208,18 +208,27 @@ public partial class MainWindow : Window, IHudHostActions
                 var info = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
                 if (GetMonitorInfo(monitor, ref info))
                 {
-                    var rcWork = info.rcWork;
-                    var rcMonitor = info.rcMonitor;
-                    mmi.ptMaxPosition.X = Math.Abs(rcWork.Left - rcMonitor.Left);
-                    mmi.ptMaxPosition.Y = Math.Abs(rcWork.Top - rcMonitor.Top);
-                    mmi.ptMaxSize.X = Math.Abs(rcWork.Right - rcWork.Left);
-                    mmi.ptMaxSize.Y = Math.Abs(rcWork.Bottom - rcWork.Top);
-
+                    var rcWork = new WindowBoundsHelper.PixelRect(
+                        info.rcWork.Left, info.rcWork.Top, info.rcWork.Right, info.rcWork.Bottom);
+                    var rcMonitor = new WindowBoundsHelper.PixelRect(
+                        info.rcMonitor.Left, info.rcMonitor.Top, info.rcMonitor.Right, info.rcMonitor.Bottom);
                     var dpi = VisualTreeHelper.GetDpi(this);
-                    if (MinWidth > 0 && double.IsFinite(MinWidth))
-                        mmi.ptMinTrackSize.X = Math.Max(mmi.ptMinTrackSize.X, (int)Math.Ceiling(MinWidth * dpi.DpiScaleX));
-                    if (MinHeight > 0 && double.IsFinite(MinHeight))
-                        mmi.ptMinTrackSize.Y = Math.Max(mmi.ptMinTrackSize.Y, (int)Math.Ceiling(MinHeight * dpi.DpiScaleY));
+                    var calc = WindowBoundsHelper.ComputeMinMaxInfo(
+                        rcWork,
+                        rcMonitor,
+                        MinWidth,
+                        MinHeight,
+                        dpi.DpiScaleX,
+                        dpi.DpiScaleY,
+                        mmi.ptMinTrackSize.X,
+                        mmi.ptMinTrackSize.Y);
+
+                    mmi.ptMaxPosition.X = calc.MaxPositionX;
+                    mmi.ptMaxPosition.Y = calc.MaxPositionY;
+                    mmi.ptMaxSize.X = calc.MaxSizeX;
+                    mmi.ptMaxSize.Y = calc.MaxSizeY;
+                    mmi.ptMinTrackSize.X = calc.MinTrackSizeX;
+                    mmi.ptMinTrackSize.Y = calc.MinTrackSizeY;
 
                     Marshal.StructureToPtr(mmi, lParam, true);
                     handled = true;
