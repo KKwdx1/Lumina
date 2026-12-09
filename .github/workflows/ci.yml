@@ -27,4 +27,4 @@ jobs:
         run: dotnet build Lumina.sln -c Release --no-restore
 
       - name: Run unit tests
-        run: dotnet test Lumina.sln -c Release --no-build --verbosity normal
+        run: dotnet test tests/Lumina.Tests/Lumina.Tests.csproj -c Release --no-build --verbosity normal
