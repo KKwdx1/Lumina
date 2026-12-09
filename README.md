@@ -4,6 +4,18 @@
 
 ---
 
+## 實機操作畫面（Screenshots）
+
+> 以下為實機操作畫面預留區塊，將依測試與截圖檔名更新對應圖片：
+
+| 畫面說明 | 預覽 |
+| :--- | :--- |
+| **照片檢視與智慧工具列／縮圖列** | ![照片檢視與工具列](docs/screenshots/photo-viewer.png) |
+| **靜態照片互動裁切模式（`C`）** | ![互動裁切模式](docs/screenshots/crop-overlay.png) |
+| **設定視窗與系統整合選項** | ![設定視窗](docs/screenshots/settings-window.png) |
+
+---
+
 ## 功能總覽
 
 ### 1. 資料夾混合瀏覽與檔案管理
@@ -60,7 +72,7 @@
 
 1. 從 **GitHub Releases** 下載免安裝綠色版壓縮檔（`Lumina-win-x64.zip`），解壓後直接執行 `Lumina.exe`（搬移時請將整個資料夾一起複製）。
 2. 點擊右上角 **⚙ 設定** → **註冊檔案關聯與右鍵選單**（無需系統管理員權限），再點擊 **開啟 Windows 預設應用程式** 套用預設開啟程式。
-3. 如需使用「影片轉 MP3」功能，請將 `ffmpeg.exe` 放置於 `Lumina.exe` 同資料夾，或加入系統 `PATH` 環境變數（設定視窗會顯示偵測狀態）。
+3. 如需使用「影片轉 MP3」功能，可於設定視窗一鍵按需下載 `ffmpeg.exe`，或手動放置於 `Lumina.exe` 同資料夾／`%LocalAppData%\Lumina`／系統 `PATH` 環境變數（設定視窗會顯示偵測狀態）。
 
 ### 命令列用法
 ```powershell
@@ -130,3 +142,35 @@ dotnet test Lumina.sln -c Release
 # 重新打包免安裝綠色版
 dotnet publish src/Lumina/Lumina.csproj -c Release -r win-x64 --no-self-contained -o dist/Lumina
 ```
+
+---
+
+## 第三方相依元件與授權注意事項
+
+Lumina 本體原始碼採用 [MIT License](LICENSE) 授權。為兼顧全格式解碼、硬體加速播放與視覺一致性，專案整合以下第三方元件，並依各自授權條款採取對應的連結與散布方式：
+
+| 元件 | 授權條款 | 在 Lumina 中的使用方式與合規作法 |
+| :--- | :--- | :--- |
+| **`libmpv-2.dll`**（mpv） | **LGPL-2.1+ / GPL-2.0+**（視編譯組態而定） | 透過 [`MpvPlayer.cs`](src/Lumina/Services/MpvPlayer.cs) 以 Cdecl P/Invoke（`DllImport("libmpv-2.dll")`）在執行期動態載入，不靜態編譯進主程式。因單檔超過 GitHub 100 MB 限制且為遵循二進位散布規範，原始碼版控庫未直接納入該 DLL（建置時若 `libs/libmpv-2.dll` 存在才會自動複製）；另行打包或散布執行檔時須隨附對應授權聲明與原始碼取得資訊。 |
+| **`FFmpeg`**（`ffmpeg.exe`） | **LGPL-2.1+ / GPL-2.0+**（依建置版本而定） | 僅用於選用的「影片轉 MP3」背景轉檔功能。Lumina 透過 [`FfmpegService.cs`](src/Lumina/Services/FfmpegService.cs) 以外部獨立行程（`ProcessStartInfo`）呼叫 `ffmpeg.exe`，未連結其函式庫原始碼。為維持輕量免安裝並避免預先隨附大型二進位檔，Lumina 採**按需下載（On-Demand Download）**：優先偵測程式同資料夾、`%LocalAppData%\Lumina\ffmpeg.exe` 與系統 `PATH`，僅於使用者觸發時從 `gyan.dev` 下載 `ffmpeg-release-essentials.zip` 並解壓 `ffmpeg.exe`。 |
+| **`Magick.NET-Q8-x64`** | **Apache-2.0** | 透過 [`Lumina.csproj`](src/Lumina/Lumina.csproj) NuGet 套件參照（`Version="14.*"`）整合，負責解碼 Windows WIC 未原生支援之進階影像格式（HEIC / AVIF / JXL / 相機 RAW / PSD / SVG 等）。Apache-2.0 授權與本專案之 MIT License 相容。 |
+| **`Heroicons`**（`tailwindlabs/heroicons`） | **MIT** | 將 24×24 outline SVG 路徑轉為 WPF `Geometry` 資源並集中於 [`Heroicons.xaml`](src/Lumina/Themes/Heroicons.xaml)，提供一致的深色介面控制圖示；MIT 授權與本專案完全相容。 |
+
+---
+
+## AI 協作開發與責任邊界
+
+本專案於開發與工程優化過程中導入 AI 輔助工具，並維持明確的**人機責任邊界（Human-in-the-Loop）**，確保架構決策、授權合規與最終品質均由人類開發者負責：
+
+### 1. 人類開發者主導與負責項目
+- **產品規格與體驗設計**：定義極簡深色介面、免安裝綠色版行為、單一實例與多開切換、無管理員權限 HKCU 檔案關聯與安全刪除（資源回收筒／防覆蓋命名）等核心需求。
+- **架構與合規決策**：決定模組拆解邊界、選擇 MIT 授權、制定 `libmpv-2.dll` 不入版控與 `FFmpeg` 按需下載策略，並審查所有第三方相依元件的授權相容性。
+- **最終驗收與發布責任**：對所有納入主線的變更進行程式碼審查（Diff Review）、實機操作驗證與版本發布把關。
+
+### 2. AI 協作生成與重構項目
+- **程式碼重構與除錯**：協助將 `MainWindow` 與 `HudOverlayWindow` 透過介面與控制器解耦、消除 `async void` 與修正 `CancellationTokenSource` 資源釋放、實作 `FfmpegService` 按需下載與進度回報，以及將 HUD Emoji 控制項全面替換為 `Heroicons` 向量圖示。
+- **自動化測試與品質強化**：協助撰寫 `Lumina.Tests` 單元測試與自動化 UI 測試（涵蓋設定序列化、Win32 全螢幕／工作區邊界與多螢幕 DPI 縮放邏輯），並修正 `SettingsService` 的 `NaN` 序列化問題。
+- **文件與案例整理**：協助撰寫本 `README.md` 技術／授權說明，以及整理具代表性的除錯與重構紀錄（詳見 [AI 協作案例附錄](docs/AI_COLLABORATION_CASES.md)）。
+
+### 3. Human-in-the-Loop 驗證流程
+- 任何 AI 生成或重構之程式碼，皆須經過人類開發者檢視 Diff、於本地執行 `dotnet test Lumina.sln -c Release` 確認自動化測試全數通過，並完成 Windows 實機播放、裁切、轉檔與多螢幕視窗縮放驗證後，方才提交並合併至專案主線。
