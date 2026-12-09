@@ -20,6 +20,30 @@ public static partial class FfmpegService
     [GeneratedRegex(@"time=(\d+):(\d+):(\d+(?:\.\d+)?)")]
     private static partial Regex TimeRegex();
 
+    internal static bool TryParseDurationSeconds(string line, out double seconds)
+    {
+        var dm = DurationRegex().Match(line);
+        if (dm.Success)
+        {
+            seconds = ParseHms(dm);
+            return true;
+        }
+        seconds = 0;
+        return false;
+    }
+
+    internal static bool TryParseTimeSeconds(string line, out double seconds)
+    {
+        var tm = TimeRegex().Match(line);
+        if (tm.Success)
+        {
+            seconds = ParseHms(tm);
+            return true;
+        }
+        seconds = 0;
+        return false;
+    }
+
     public static string? FindFfmpegPath()
     {
         // 1. Portable: same folder as Lumina.exe
@@ -162,7 +186,7 @@ public static partial class FfmpegService
         }, ct);
     }
 
-    private static double ParseHms(Match m)
+    internal static double ParseHms(Match m)
     {
         double h = double.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
         double min = double.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture);
@@ -170,7 +194,7 @@ public static partial class FfmpegService
         return h * 3600 + min * 60 + sec;
     }
 
-    private static string BuildUniqueMp3Path(string videoPath)
+    internal static string BuildUniqueMp3Path(string videoPath)
     {
         var dir = Path.GetDirectoryName(videoPath) ?? "";
         var name = Path.GetFileNameWithoutExtension(videoPath);

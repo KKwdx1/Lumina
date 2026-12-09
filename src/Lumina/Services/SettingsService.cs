@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Lumina.Models;
 
 namespace Lumina.Services;
@@ -8,7 +9,8 @@ public static class SettingsService
 {
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
-        WriteIndented = true
+        WriteIndented = true,
+        NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals
     };
 
     private static string ResolveSettingsPath()
@@ -37,11 +39,12 @@ public static class SettingsService
         }
     }
 
-    public static AppSettings Load()
+    public static AppSettings Load() => LoadFromPath(ResolveSettingsPath());
+
+    internal static AppSettings LoadFromPath(string path)
     {
         try
         {
-            var path = ResolveSettingsPath();
             if (File.Exists(path))
             {
                 var json = File.ReadAllText(path);
@@ -55,11 +58,12 @@ public static class SettingsService
         return new AppSettings();
     }
 
-    public static void Save(AppSettings settings)
+    public static void Save(AppSettings settings) => SaveToPath(settings, ResolveSettingsPath());
+
+    internal static void SaveToPath(AppSettings settings, string path)
     {
         try
         {
-            var path = ResolveSettingsPath();
             var json = JsonSerializer.Serialize(settings, JsonOptions);
             File.WriteAllText(path, json);
         }

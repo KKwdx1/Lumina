@@ -114,7 +114,7 @@ public static class ImageCropService
         });
     }
 
-    private static string BuildCropOutputPath(string sourcePath)
+    internal static string BuildCropOutputPath(string sourcePath)
     {
         var dir = Path.GetDirectoryName(sourcePath) ?? "";
         var name = Path.GetFileNameWithoutExtension(sourcePath);
