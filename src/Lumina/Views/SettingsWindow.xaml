@@ -3,9 +3,11 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Lumina 設定"
         Icon="/Assets/Lumina.ico"
-        Width="600" Height="480"
+        Width="640" SizeToContent="Height"
+        MinWidth="520" MinHeight="420"
+        MaxHeight="{Binding Source={x:Static SystemParameters.WorkArea}, Path=Height}"
         WindowStartupLocation="CenterOwner"
-        ResizeMode="NoResize"
+        ResizeMode="CanResize"
         Background="#13151B"
         Foreground="{StaticResource TextPrimaryBrush}"
         FontFamily="Segoe UI, Microsoft JhengHei UI">
