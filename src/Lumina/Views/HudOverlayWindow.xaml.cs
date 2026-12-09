@@ -7,12 +7,13 @@ using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using Lumina.Models;
 using Lumina.Services;
+using Lumina.Views.Contracts;
 
 namespace Lumina.Views;
 
-public partial class HudOverlayWindow : Window
+public partial class HudOverlayWindow : Window, IHudStateView
 {
-    private readonly MainWindow _host;
+    private readonly IHudHostActions _host;
     private readonly DispatcherTimer _autoHideTimer;
     private readonly DispatcherTimer _toastTimer;
     private bool _isPointerOverHud;
@@ -26,7 +27,7 @@ public partial class HudOverlayWindow : Window
 
     public event Action<Thickness>? MediaViewportPaddingChanged;
 
-    public HudOverlayWindow(MainWindow host)
+    public HudOverlayWindow(IHudHostActions host)
     {
         _host = host;
         _suppressVolumeEvent = true;

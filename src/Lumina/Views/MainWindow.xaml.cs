@@ -8,44 +8,33 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Shell;
 using System.Windows.Threading;
+using Lumina.Controllers;
 using Lumina.Models;
 using Lumina.Services;
+using Lumina.Views.Contracts;
 
 namespace Lumina.Views;
 
-public partial class MainWindow : Window
+public partial class MainWindow : Window, IHudHostActions
 {
     private readonly AppSettings _settings;
     private readonly FolderNavigator _navigator = new();
     private readonly ImageLoaderService _imageLoader = new();
-    private readonly MpvPlayer _mpv = new();
+    private readonly PhotoViewportController _photoViewport;
+    private readonly PlaybackCoordinator _playback;
+    private readonly ShortcutRouter _shortcuts;
+    private readonly ContextMenuBuilder _contextMenus;
     private HudOverlayWindow? _hud;
     private HelpWindow? _helpWindow;
 
     private CancellationTokenSource? _loadCts;
-    private LoadedImageResult? _currentImage;
     private readonly DispatcherTimer _animTimer = new();
     private int _animFrameIndex;
-
-    // Photo transform state
-    private double _zoomFactor = 1.0;
-    private int _rotationDegrees;
-    private bool _flipH;
-    private bool _flipV;
-    private bool _isPanning;
-    private System.Windows.Point _panStartMouse;
-    private double _panStartX;
-    private double _panStartY;
 
     // Fullscreen state
     private bool _isFullscreen;
     private WindowState _preFullscreenState;
     private Rect _preFullscreenBounds;
-
-    // Video state
-    private bool _mpvInitialized;
-    private bool _mpvInitFailed;
-    private int _activeMp3Jobs;
 
     public bool HasMedia => _navigator.CurrentItem != null;
     public MediaItem? CurrentMediaItem => _navigator.CurrentItem;
@@ -58,17 +47,54 @@ public partial class MainWindow : Window
         InitializeComponent();
         _settings = settings;
 
+        _photoViewport = new PhotoViewportController(
+            this,
+            PhotoViewport,
+            PhotoImage,
+            PhotoZoom,
+            PhotoRotate,
+            PhotoFlipScale,
+            PhotoPan,
+            () => _hud,
+            () => HasMedia && CurrentMediaItem?.IsVideo != true && !IsCropActive,
+            Dispatcher);
+
+        _playback = new PlaybackCoordinator(
+            new MpvPlayer(),
+            _settings,
+            () => _hud,
+            () => CurrentMediaItem,
+            () => VideoPanel.Handle,
+            DisableWindowIme,
+            Dispatcher,
+            OnMpvFileLoaded,
+            OnMpvEndOfFile);
+
+        _shortcuts = new ShortcutRouter(
+            this,
+            () => _isFullscreen,
+            () => _photoViewport.CurrentImage != null,
+            () => CropOverlay.ConfirmDefault(),
+            EndPhotoCrop,
+            delta => _playback.SeekRelative(delta),
+            RevealInExplorer,
+            CopyCurrentImageToClipboard);
+
+        _contextMenus = new ContextMenuBuilder(
+            _settings,
+            _navigator,
+            _playback,
+            this,
+            () => _hud,
+            OpenInNewWindow,
+            RevealInExplorer,
+            CopyCurrentImageToClipboard);
+
         ApplySavedWindowBounds();
 
         _navigator.CurrentItemChanged += OnCurrentItemChanged;
         _navigator.PlaylistUpdated += OnPlaylistUpdated;
         _navigator.WrapNotification += msg => Dispatcher.BeginInvoke(() => _hud?.ShowToast(msg));
-
-        _mpv.FileLoaded += OnMpvFileLoaded;
-        _mpv.PositionChanged += pos => Dispatcher.BeginInvoke(() => _hud?.UpdateVideoTime(pos, _mpv.Duration));
-        _mpv.DurationChanged += dur => Dispatcher.BeginInvoke(() => _hud?.UpdateVideoTime(_mpv.Position, dur));
-        _mpv.PauseChanged += paused => Dispatcher.BeginInvoke(() => _hud?.UpdateVideoPlayState(paused));
-        _mpv.EndOfFileReached += OnMpvEndOfFile;
 
         _animTimer.Tick += OnAnimationTick;
 
@@ -315,7 +341,12 @@ public partial class MainWindow : Window
     private void OnWindowClosing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
         _animTimer.Stop();
-        _loadCts?.Cancel();
+        if (_loadCts is not null)
+        {
+            try { _loadCts.Cancel(); } catch { }
+            _loadCts.Dispose();
+            _loadCts = null;
+        }
 
         if (!_isFullscreen)
         {
@@ -333,7 +364,7 @@ public partial class MainWindow : Window
 
         ComponentDispatcher.ThreadPreprocessMessage -= OnThreadPreprocessMessage;
         _navigator.Dispose();
-        _mpv.Dispose();
+        _playback.Dispose();
         _helpWindow?.Close();
         _hud?.Close();
     }
@@ -455,8 +486,7 @@ public partial class MainWindow : Window
             if (item is null)
             {
                 StopVideo();
-                _currentImage = null;
-                PhotoImage.Source = null;
+                _photoViewport.SetCurrentImage(null);
                 PhotoViewport.Visibility = Visibility.Collapsed;
                 VideoHost.Visibility = Visibility.Collapsed;
                 WelcomePanel.Visibility = Visibility.Visible;
@@ -522,15 +552,13 @@ public partial class MainWindow : Window
 
         if (loaded is null)
         {
-            PhotoImage.Source = null;
-            _currentImage = null;
+            _photoViewport.SetCurrentImage(null);
             _hud?.ShowToast($"無法解碼影像：{item.FileName}");
             return;
         }
 
         ResetPhotoTransform();
-        _currentImage = loaded;
-        PhotoImage.Source = loaded.FirstFrame;
+        _photoViewport.SetCurrentImage(loaded);
 
         string summary = $"{loaded.PixelWidth}×{loaded.PixelHeight} · {loaded.FormatName} · {MediaFormatRegistry.FormatFileSize(item.FileSize)}";
         _hud?.UpdateHeader(item.FileName, _navigator.CurrentIndex, _navigator.Count, summary);
@@ -550,7 +578,7 @@ public partial class MainWindow : Window
 
     private void OnAnimationTick(object? sender, EventArgs e)
     {
-        if (_currentImage?.AnimationFrames is not { Count: > 1 } frames)
+        if (_photoViewport.CurrentImage?.AnimationFrames is not { Count: > 1 } frames)
         {
             _animTimer.Stop();
             return;
@@ -562,183 +590,31 @@ public partial class MainWindow : Window
         _animTimer.Interval = TimeSpan.FromMilliseconds(frame.DelayMs);
     }
 
-    public void ResetPhotoTransform()
-    {
-        _zoomFactor = 1.0;
-        _rotationDegrees = 0;
-        _flipH = false;
-        _flipV = false;
-        PhotoZoom.ScaleX = 1.0;
-        PhotoZoom.ScaleY = 1.0;
-        PhotoRotate.Angle = 0;
-        PhotoFlipScale.ScaleX = 1;
-        PhotoFlipScale.ScaleY = 1;
-        PhotoPan.X = 0;
-        PhotoPan.Y = 0;
-        UpdateZoomPercentDisplay();
-    }
-
-    public void ResetPhotoZoomAndPan()
-    {
-        if (!HasMedia || CurrentMediaItem!.IsVideo || IsCropActive) return;
-        _zoomFactor = 1.0;
-        PhotoZoom.ScaleX = 1.0;
-        PhotoZoom.ScaleY = 1.0;
-        PhotoPan.X = 0;
-        PhotoPan.Y = 0;
-        UpdateZoomPercentDisplay();
-    }
-
-    private double GetFitToRealPixelRatio()
-    {
-        if (_currentImage is null || PhotoImage.ActualWidth <= 0 || PhotoImage.ActualHeight <= 0)
-            return 1.0;
-
-        bool swapped = _rotationDegrees % 180 != 0;
-        double realW = swapped ? _currentImage.PixelHeight : _currentImage.PixelWidth;
-        if (realW <= 0) return 1.0;
-
-        var layoutBounds = PhotoImage.LayoutTransform.TransformBounds(
-            new Rect(0, 0, PhotoImage.ActualWidth, PhotoImage.ActualHeight));
-        var dpi = VisualTreeHelper.GetDpi(this);
-        double displayedPhysicalW = layoutBounds.Width * dpi.DpiScaleX;
-        return displayedPhysicalW / realW;
-    }
-
+    public void ResetPhotoTransform() => _photoViewport.ResetTransform();
+    public void ResetPhotoZoomAndPan() => _photoViewport.ResetZoomAndPan();
     public void UpdateZoomPercentDisplay()
     {
-        if (_currentImage is null || CurrentMediaItem?.IsVideo == true) return;
-        double realRatio = GetFitToRealPixelRatio() * _zoomFactor;
-        int pct = Math.Max(1, (int)Math.Round(realRatio * 100.0));
-        _hud?.UpdateZoomText($"{pct}%");
+        if (CurrentMediaItem?.IsVideo == true) return;
+        _photoViewport.UpdateZoomPercentDisplay();
     }
+    public void SetRealPixelZoom(double targetRealRatio, System.Windows.Point? anchorInViewport = null) =>
+        _photoViewport.SetRealPixelZoom(targetRealRatio, anchorInViewport);
+    public void ZoomBy(double factor, System.Windows.Point? anchorInViewport = null) =>
+        _photoViewport.ZoomBy(factor, anchorInViewport);
+    public void RotatePhoto(int deltaDegrees) => _photoViewport.Rotate(deltaDegrees);
+    public void FlipPhoto(bool horizontal) => _photoViewport.Flip(horizontal);
 
-    public void SetRealPixelZoom(double targetRealRatio, System.Windows.Point? anchorInViewport = null)
-    {
-        if (!HasMedia || CurrentMediaItem!.IsVideo || IsCropActive || _currentImage is null) return;
-        double fitRatio = GetFitToRealPixelRatio();
-        if (fitRatio <= 0) return;
+    private void PhotoViewport_MouseWheel(object sender, MouseWheelEventArgs e) =>
+        _photoViewport.HandleMouseWheel(e, IsCropActive);
 
-        double targetZoom = Math.Clamp(targetRealRatio / fitRatio, 0.05, 30.0);
-        if (anchorInViewport.HasValue)
-            ZoomToPoint(targetZoom, anchorInViewport.Value);
-        else
-            ZoomToPoint(targetZoom, new System.Windows.Point(PhotoViewport.ActualWidth / 2, PhotoViewport.ActualHeight / 2));
-    }
+    private void PhotoViewport_MouseLeftButtonDown(object sender, MouseButtonEventArgs e) =>
+        _photoViewport.HandleMouseLeftButtonDown(e, IsCropActive);
 
-    public void ZoomBy(double factor, System.Windows.Point? anchorInViewport = null)
-    {
-        if (!HasMedia || CurrentMediaItem!.IsVideo || IsCropActive) return;
-        double targetZoom = Math.Clamp(_zoomFactor * factor, 0.05, 30.0);
-        var anchor = anchorInViewport ?? new System.Windows.Point(PhotoViewport.ActualWidth / 2, PhotoViewport.ActualHeight / 2);
-        ZoomToPoint(targetZoom, anchor);
-    }
+    private void PhotoViewport_MouseMove(object sender, System.Windows.Input.MouseEventArgs e) =>
+        _photoViewport.HandleMouseMove(e);
 
-    private void ZoomToPoint(double newZoom, System.Windows.Point anchor)
-    {
-        double oldZoom = _zoomFactor;
-        if (oldZoom <= 0) oldZoom = 1.0;
-
-        double cx = PhotoViewport.ActualWidth / 2.0;
-        double cy = PhotoViewport.ActualHeight / 2.0;
-        double dx = anchor.X - cx;
-        double dy = anchor.Y - cy;
-
-        double ratio = newZoom / oldZoom;
-        PhotoPan.X = dx - (dx - PhotoPan.X) * ratio;
-        PhotoPan.Y = dy - (dy - PhotoPan.Y) * ratio;
-
-        _zoomFactor = newZoom;
-        PhotoZoom.ScaleX = _zoomFactor;
-        PhotoZoom.ScaleY = _zoomFactor;
-
-        if (Math.Abs(_zoomFactor - 1.0) < 0.02)
-        {
-            _zoomFactor = 1.0;
-            PhotoZoom.ScaleX = 1.0;
-            PhotoZoom.ScaleY = 1.0;
-            PhotoPan.X = 0;
-            PhotoPan.Y = 0;
-        }
-        UpdateZoomPercentDisplay();
-    }
-
-    public void RotatePhoto(int deltaDegrees)
-    {
-        if (!HasMedia || CurrentMediaItem!.IsVideo || IsCropActive) return;
-        _rotationDegrees = (_rotationDegrees + deltaDegrees + 360) % 360;
-        PhotoRotate.Angle = _rotationDegrees;
-        // Reset zoom/pan so the rotated photo fits cleanly inside the viewport
-        _zoomFactor = 1.0;
-        PhotoZoom.ScaleX = 1.0;
-        PhotoZoom.ScaleY = 1.0;
-        PhotoPan.X = 0;
-        PhotoPan.Y = 0;
-        _ = Dispatcher.BeginInvoke(UpdateZoomPercentDisplay, DispatcherPriority.Loaded);
-    }
-
-    public void FlipPhoto(bool horizontal)
-    {
-        if (!HasMedia || CurrentMediaItem!.IsVideo || IsCropActive) return;
-        if (horizontal) _flipH = !_flipH;
-        else _flipV = !_flipV;
-        PhotoFlipScale.ScaleX = _flipH ? -1 : 1;
-        PhotoFlipScale.ScaleY = _flipV ? -1 : 1;
-    }
-
-    private void PhotoViewport_MouseWheel(object sender, MouseWheelEventArgs e)
-    {
-        if (IsCropActive) return;
-        double factor = e.Delta > 0 ? 1.18 : 1.0 / 1.18;
-        ZoomBy(factor, e.GetPosition(PhotoViewport));
-        e.Handled = true;
-    }
-
-    private void PhotoViewport_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
-    {
-        if (IsCropActive) return;
-        if (e.ClickCount == 2)
-        {
-            var clickPos = e.GetPosition(PhotoViewport);
-            if (_zoomFactor > 1.02)
-            {
-                ResetPhotoZoomAndPan();
-            }
-            else
-            {
-                // Zoom into clicked spot: use 100% real pixel size if image is larger than viewport, otherwise 2.5x fit
-                double fitRatio = GetFitToRealPixelRatio();
-                double targetZoom = fitRatio < 0.85 ? (1.0 / fitRatio) : 2.5;
-                ZoomToPoint(Math.Clamp(targetZoom, 1.5, 20.0), clickPos);
-            }
-            e.Handled = true;
-            return;
-        }
-        _isPanning = true;
-        _panStartMouse = e.GetPosition(PhotoViewport);
-        _panStartX = PhotoPan.X;
-        _panStartY = PhotoPan.Y;
-        PhotoViewport.CaptureMouse();
-    }
-
-    private void PhotoViewport_MouseMove(object sender, System.Windows.Input.MouseEventArgs e)
-    {
-        if (_isPanning && e.LeftButton == MouseButtonState.Pressed)
-        {
-            var pos = e.GetPosition(PhotoViewport);
-            PhotoPan.X = _panStartX + (pos.X - _panStartMouse.X);
-            PhotoPan.Y = _panStartY + (pos.Y - _panStartMouse.Y);
-        }
-    }
-
-    private void PhotoViewport_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
-    {
-        if (_isPanning)
-        {
-            _isPanning = false;
-            PhotoViewport.ReleaseMouseCapture();
-        }
-    }
+    private void PhotoViewport_MouseLeftButtonUp(object sender, MouseButtonEventArgs e) =>
+        _photoViewport.HandleMouseLeftButtonUp();
 
     private void PhotoViewport_MouseRightButtonUp(object sender, MouseButtonEventArgs e)
     {
@@ -752,28 +628,25 @@ public partial class MainWindow : Window
 
     public void BeginPhotoCrop()
     {
-        if (CurrentMediaItem is null || CurrentMediaItem.IsVideo || _currentImage is null) return;
-        if (CurrentMediaItem.Kind == MediaKind.AnimatedImage && _currentImage.IsAnimated)
+        var currentImage = _photoViewport.CurrentImage;
+        if (CurrentMediaItem is null || CurrentMediaItem.IsVideo || currentImage is null) return;
+        if (CurrentMediaItem.Kind == MediaKind.AnimatedImage && currentImage.IsAnimated)
         {
             _hud?.ShowToast("動態圖暫不支援裁切，僅支援靜態照片");
             return;
         }
 
         // Reset zoom & pan to fit cleanly so overlay coordinates map 1:1
-        _zoomFactor = 1.0;
-        PhotoZoom.ScaleX = 1.0;
-        PhotoZoom.ScaleY = 1.0;
-        PhotoPan.X = 0;
-        PhotoPan.Y = 0;
+        _photoViewport.ResetZoomAndPan();
 
         // Switch HUD into crop mode FIRST so PhotoViewport receives its final crop-mode margins before measuring bounds
         _hud?.SetMode(true, false, isCropActive: true);
         RootContainer.UpdateLayout();
 
         // Compute displayed bounding rect of the image (accounting for 90/270 rotation)
-        bool swapped = _rotationDegrees % 180 != 0;
-        int effW = swapped ? _currentImage.PixelHeight : _currentImage.PixelWidth;
-        int effH = swapped ? _currentImage.PixelWidth : _currentImage.PixelHeight;
+        bool swapped = _photoViewport.RotationDegrees % 180 != 0;
+        int effW = swapped ? currentImage.PixelHeight : currentImage.PixelWidth;
+        int effH = swapped ? currentImage.PixelWidth : currentImage.PixelHeight;
 
         var imgBounds = GetDisplayedPhotoBounds();
         if (imgBounds.Width < 10 || imgBounds.Height < 10)
@@ -828,7 +701,7 @@ public partial class MainWindow : Window
         try
         {
             var res = await ImageCropService.CropAsync(
-                item.FullPath, pixelRect, _rotationDegrees, _flipH, _flipV, mode);
+                item.FullPath, pixelRect, _photoViewport.RotationDegrees, _photoViewport.FlipHorizontal, _photoViewport.FlipVertical, mode);
 
             _hud?.ShowToast(res.Message);
 
@@ -856,51 +729,15 @@ public partial class MainWindow : Window
     private Task ShowVideoAsync(MediaItem item)
     {
         PhotoViewport.Visibility = Visibility.Collapsed;
-        PhotoImage.Source = null;
-        _currentImage = null;
+        _photoViewport.SetCurrentImage(null);
         VideoHost.Visibility = Visibility.Visible;
 
-        EnsureMpvInitialized();
         _hud?.SetMode(true, isVideo: true, isCropActive: false);
-
-        if (_mpvInitialized)
-        {
-            _mpv.SetLoopFile(_settings.VideoEndAction == VideoEndAction.Loop);
-            _mpv.SetSpeed(1.0);
-            _hud?.UpdateSpeedUi(1.0);
-            _mpv.LoadFile(item.FullPath);
-        }
+        _playback.LoadVideo(item);
         return Task.CompletedTask;
     }
 
-    private void EnsureMpvInitialized()
-    {
-        if (_mpvInitialized || _mpvInitFailed) return;
-        try
-        {
-            // Force WinForms handle creation
-            var handle = VideoPanel.Handle;
-            DisableWindowIme(handle);
-            _mpv.Initialize(
-                handle,
-                _settings.HardwareDecoding,
-                _settings.Volume,
-                _settings.IsMuted,
-                _settings.VideoEndAction == VideoEndAction.Loop);
-            _mpvInitialized = true;
-        }
-        catch (Exception ex)
-        {
-            _mpvInitFailed = true;
-            _hud?.ShowToast($"影片引擎初始化失敗：{ex.Message}");
-        }
-    }
-
-    private void StopVideo()
-    {
-        if (_mpvInitialized)
-            _mpv.Stop();
-    }
+    private void StopVideo() => _playback.Stop();
 
     private void OnMpvFileLoaded()
     {
@@ -909,7 +746,7 @@ public partial class MainWindow : Window
             var item = CurrentMediaItem;
             if (item is null || !item.IsVideo) return;
 
-            var res = _mpv.GetResolutionText();
+            var res = _playback.GetResolutionText();
             string summary = string.IsNullOrEmpty(res)
                 ? BuildHeaderSummary(item)
                 : $"{res} · {BuildHeaderSummary(item)}";
@@ -926,259 +763,19 @@ public partial class MainWindow : Window
         }
     }
 
-    public void ToggleVideoPlayPause()
-    {
-        if (CurrentMediaItem?.IsVideo == true && _mpvInitialized)
-            _mpv.TogglePause();
-    }
-
-    public void SeekVideoAbsolute(double seconds, bool resumePlayback = false)
-    {
-        if (CurrentMediaItem?.IsVideo == true && _mpvInitialized)
-        {
-            _mpv.SeekAbsolute(seconds);
-            if (resumePlayback && _mpv.IsPaused)
-                _mpv.SetPaused(false);
-        }
-    }
-
-    public void SetVolume(double vol)
-    {
-        _settings.Volume = Math.Clamp(vol, 0, 100);
-        if (_settings.Volume > 0 && _settings.IsMuted)
-        {
-            _settings.IsMuted = false;
-            if (_mpvInitialized) _mpv.SetMuted(false);
-        }
-        if (_mpvInitialized) _mpv.SetVolume(_settings.Volume);
-        _hud?.UpdateVolumeUi(_settings.Volume, _settings.IsMuted);
-    }
-
-    public void AdjustVolume(double delta)
-    {
-        SetVolume(_settings.Volume + delta);
-        _hud?.ShowToast(_settings.IsMuted ? "靜音" : $"音量 {(int)Math.Round(_settings.Volume)}%");
-    }
-
-    public void ToggleMute()
-    {
-        _settings.IsMuted = !_settings.IsMuted;
-        if (_mpvInitialized) _mpv.SetMuted(_settings.IsMuted);
-        _hud?.UpdateVolumeUi(_settings.Volume, _settings.IsMuted);
-        _hud?.ShowToast(_settings.IsMuted ? "已靜音" : $"音量 {(int)Math.Round(_settings.Volume)}%");
-    }
-
-    public void CycleVideoEndAction()
-    {
-        _settings.VideoEndAction = _settings.VideoEndAction switch
-        {
-            VideoEndAction.Loop => VideoEndAction.NextFile,
-            VideoEndAction.NextFile => VideoEndAction.PauseAtEnd,
-            _ => VideoEndAction.Loop
-        };
-        if (_mpvInitialized)
-            _mpv.SetLoopFile(_settings.VideoEndAction == VideoEndAction.Loop);
-        _hud?.UpdateEndActionUi(_settings.VideoEndAction);
-        _hud?.ShowToast(_settings.VideoEndAction switch
-        {
-            VideoEndAction.Loop => "播完模式：單片循環",
-            VideoEndAction.NextFile => "播完模式：自動下一個檔案",
-            _ => "播完模式：停在結尾"
-        });
-    }
-
-    public void ConvertCurrentVideoToMp3() => _ = ConvertCurrentVideoToMp3Async();
-
-    public async Task ConvertCurrentVideoToMp3Async()
-    {
-        var item = CurrentMediaItem;
-        if (item is null || !item.IsVideo) return;
-
-        string targetPath = item.FullPath;
-        string targetName = item.FileName;
-
-        Interlocked.Increment(ref _activeMp3Jobs);
-        _hud?.UpdateMp3Progress(true, targetName, 0);
-        _hud?.ShowToast($"開始背景轉 MP3：{targetName}");
-
-        try
-        {
-            var res = await FfmpegService.ConvertVideoToMp3Async(
-                targetPath,
-                _settings.Mp3BitrateKbps,
-                pct => Dispatcher.BeginInvoke(() => _hud?.UpdateMp3Progress(true, targetName, pct)));
-
-            _hud?.ShowToast(res.Message);
-        }
-        catch (Exception ex)
-        {
-            _hud?.ShowToast($"轉檔錯誤：{ex.Message}");
-        }
-        finally
-        {
-            if (Interlocked.Decrement(ref _activeMp3Jobs) <= 0)
-                _hud?.UpdateMp3Progress(false);
-        }
-    }
+    public void ToggleVideoPlayPause() => _playback.TogglePlayPause();
+    public void SeekVideoAbsolute(double seconds, bool resumePlayback = false) => _playback.SeekAbsolute(seconds, resumePlayback);
+    public void SetVolume(double vol) => _playback.SetVolume(vol);
+    public void AdjustVolume(double delta) => _playback.AdjustVolume(delta);
+    public void ToggleMute() => _playback.ToggleMute();
+    public void CycleVideoEndAction() => _playback.CycleEndAction();
+    public void ConvertCurrentVideoToMp3() => _ = _playback.ConvertCurrentVideoToMp3Async();
 
     // =========================================================================
     // Keyboard & Mouse Shortcuts
     // =========================================================================
 
-    public void HandleSharedKeyDown(System.Windows.Input.KeyEventArgs e)
-    {
-        bool ctrl = Keyboard.Modifiers.HasFlag(ModifierKeys.Control);
-        bool shift = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift);
-        Key key = e.Key == Key.ImeProcessed ? e.ImeProcessedKey : e.Key;
-
-        if (IsCropActive)
-        {
-            if (key == Key.Enter) { CropOverlay.ConfirmDefault(); e.Handled = true; }
-            else if (key == Key.Escape) { EndPhotoCrop(); e.Handled = true; }
-            return;
-        }
-
-        if (ctrl && key == Key.O && !shift)
-        {
-            PromptOpenFile();
-            e.Handled = true;
-            return;
-        }
-
-        if (ctrl && shift && key == Key.O && CurrentMediaItem != null)
-        {
-            RevealInExplorer(CurrentMediaItem.FullPath);
-            e.Handled = true;
-            return;
-        }
-
-        if (ctrl && key == Key.C && CurrentMediaItem?.IsImage == true && _currentImage != null)
-        {
-            CopyCurrentImageToClipboard();
-            e.Handled = true;
-            return;
-        }
-
-        bool isVideo = CurrentMediaItem?.IsVideo == true;
-
-        switch (key)
-        {
-            case Key.Escape:
-                if (_isFullscreen) ToggleFullscreen();
-                else Close();
-                e.Handled = true;
-                break;
-
-            case Key.F1:
-                OpenHelp();
-                e.Handled = true;
-                break;
-
-            case Key.F:
-            case Key.F11:
-                ToggleFullscreen();
-                e.Handled = true;
-                break;
-
-            case Key.Right:
-                if (isVideo && ctrl)
-                {
-                    if (_mpvInitialized) { _mpv.SeekRelative(5); _hud?.WakeHud(); }
-                }
-                else
-                {
-                    NavigateNext();
-                }
-                e.Handled = true;
-                break;
-
-            case Key.Left:
-                if (isVideo && ctrl)
-                {
-                    if (_mpvInitialized) { _mpv.SeekRelative(-5); _hud?.WakeHud(); }
-                }
-                else
-                {
-                    NavigatePrevious();
-                }
-                e.Handled = true;
-                break;
-
-            case Key.PageDown:
-                NavigateNext();
-                e.Handled = true;
-                break;
-
-            case Key.PageUp:
-                NavigatePrevious();
-                e.Handled = true;
-                break;
-
-            case Key.Space:
-                if (isVideo)
-                {
-                    ToggleVideoPlayPause();
-                    e.Handled = true;
-                }
-                break;
-
-            case Key.M:
-                if (isVideo) { ToggleMute(); e.Handled = true; }
-                break;
-
-            case Key.Up:
-                if (isVideo && ctrl) { AdjustVolume(5); e.Handled = true; }
-                else if (HasMedia) { ToggleFilmstrip(); e.Handled = true; }
-                break;
-
-            case Key.Down:
-                if (isVideo && ctrl) { AdjustVolume(-5); e.Handled = true; }
-                else if (HasMedia) { ToggleFilmstrip(); e.Handled = true; }
-                break;
-
-            case Key.I:
-                ToggleInfoHud();
-                e.Handled = true;
-                break;
-
-            case Key.T:
-                ToggleFilmstrip();
-                e.Handled = true;
-                break;
-
-            case Key.C when !ctrl:
-                if (!isVideo && HasMedia) { BeginPhotoCrop(); e.Handled = true; }
-                break;
-
-            case Key.R:
-                if (!isVideo && HasMedia) { RotatePhoto(shift ? -90 : 90); e.Handled = true; }
-                break;
-
-            case Key.D0:
-            case Key.NumPad0:
-                if (!isVideo && HasMedia) { ResetPhotoZoomAndPan(); e.Handled = true; }
-                break;
-
-            case Key.D1:
-            case Key.NumPad1:
-                if (!isVideo && HasMedia) { SetRealPixelZoom(1.0); e.Handled = true; }
-                break;
-
-            case Key.OemPlus:
-            case Key.Add:
-                if (!isVideo && HasMedia) { ZoomBy(1.2); e.Handled = true; }
-                break;
-
-            case Key.OemMinus:
-            case Key.Subtract:
-                if (!isVideo && HasMedia) { ZoomBy(1.0 / 1.2); e.Handled = true; }
-                break;
-
-            case Key.Delete:
-                if (HasMedia) { DeleteCurrentFile(); e.Handled = true; }
-                break;
-        }
-    }
+    public void HandleSharedKeyDown(System.Windows.Input.KeyEventArgs e) => _shortcuts.HandleKeyDown(e);
 
     private void RootContainer_MouseMove(object sender, System.Windows.Input.MouseEventArgs e)
     {
@@ -1195,157 +792,19 @@ public partial class MainWindow : Window
     // Menus, File Operations & Window Chrome Actions
     // =========================================================================
 
-    public void ShowMediaContextMenu(UIElement placementTarget)
-    {
-        var item = CurrentMediaItem;
-        if (item is null) return;
-
-        var menu = new ContextMenu();
-
-        var newWin = new MenuItem { Header = "在新視窗開啟此檔案" };
-        newWin.Click += (_, _) => OpenInNewWindow(item.FullPath);
-        menu.Items.Add(newWin);
-
-        var reveal = new MenuItem { Header = "在檔案總管中顯示", InputGestureText = "Ctrl+Shift+O" };
-        reveal.Click += (_, _) => RevealInExplorer(item.FullPath);
-        menu.Items.Add(reveal);
-
-        menu.Items.Add(new Separator());
-
-        if (item.IsVideo)
-        {
-            var mp3 = new MenuItem { Header = $"轉成 MP3（{_settings.Mp3BitrateKbps} kbps）" };
-            mp3.Click += (_, _) => ConvertCurrentVideoToMp3();
-            menu.Items.Add(mp3);
-        }
-        else
-        {
-            var copy = new MenuItem { Header = "複製圖片到剪貼簿", InputGestureText = "Ctrl+C" };
-            copy.Click += (_, _) => CopyCurrentImageToClipboard();
-            menu.Items.Add(copy);
-
-            var crop = new MenuItem { Header = "裁切照片", InputGestureText = "C" };
-            crop.Click += (_, _) => BeginPhotoCrop();
-            menu.Items.Add(crop);
-
-            var rotR = new MenuItem { Header = "順時針旋轉 90°", InputGestureText = "R" };
-            rotR.Click += (_, _) => RotatePhoto(90);
-            menu.Items.Add(rotR);
-        }
-
-        var info = new MenuItem { Header = "媒體資訊", InputGestureText = "I" };
-        info.Click += (_, _) => ToggleInfoHud();
-        menu.Items.Add(info);
-
-        menu.Items.Add(new Separator());
-
-        var del = new MenuItem { Header = "移至資源回收筒", InputGestureText = "Delete" };
-        del.Click += (_, _) => DeleteCurrentFile();
-        menu.Items.Add(del);
-
-        menu.PlacementTarget = placementTarget;
-        menu.IsOpen = true;
-    }
-
-    public void ShowThumbnailContextMenu(MediaItem item, UIElement target)
-    {
-        var menu = new ContextMenu();
-
-        var newWin = new MenuItem { Header = "在新視窗開啟" };
-        newWin.Click += (_, _) => OpenInNewWindow(item.FullPath);
-        menu.Items.Add(newWin);
-
-        var reveal = new MenuItem { Header = "在檔案總管中顯示" };
-        reveal.Click += (_, _) => RevealInExplorer(item.FullPath);
-        menu.Items.Add(reveal);
-
-        menu.PlacementTarget = target;
-        menu.IsOpen = true;
-    }
-
-    public void ShowSortMenu(UIElement target)
-    {
-        var menu = new ContextMenu { PlacementTarget = target };
-        AddSortItem(menu, "Windows 自然檔名排序", SortMode.NaturalName);
-        AddSortItem(menu, "修改時間（由新到舊）", SortMode.DateModifiedDesc);
-        AddSortItem(menu, "修改時間（由舊到新）", SortMode.DateModifiedAsc);
-        AddSortItem(menu, "檔案大小（由大到小）", SortMode.FileSizeDesc);
-        AddSortItem(menu, "隨機排序", SortMode.Random);
-        menu.IsOpen = true;
-    }
-
-    private void AddSortItem(ContextMenu menu, string title, SortMode mode)
-    {
-        var mi = new MenuItem { Header = title, IsChecked = _settings.SortMode == mode };
-        mi.Click += (_, _) =>
-        {
-            _settings.SortMode = mode;
-            _navigator.SetSortMode(mode);
-            _hud?.ShowToast($"排序方式：{title}");
-        };
-        menu.Items.Add(mi);
-    }
-
-    public void ShowSpeedMenu(UIElement target)
-    {
-        var menu = new ContextMenu { PlacementTarget = target };
-        double[] speeds = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
-        foreach (var s in speeds)
-        {
-            var mi = new MenuItem { Header = $"{s:0.##}x", IsChecked = Math.Abs(_mpv.Speed - s) < 0.01 };
-            double speed = s;
-            mi.Click += (_, _) =>
-            {
-                _mpv.SetSpeed(speed);
-                _hud?.UpdateSpeedUi(speed);
-                _hud?.ShowToast($"播放倍速：{speed:0.##}x");
-            };
-            menu.Items.Add(mi);
-        }
-        menu.IsOpen = true;
-    }
-
-    public void ShowTracksMenu(UIElement target)
-    {
-        var menu = new ContextMenu { PlacementTarget = target };
-
-        var subHeader = new MenuItem { Header = "— 字幕軌道 —", IsEnabled = false };
-        menu.Items.Add(subHeader);
-
-        var subs = _mpv.GetTracks("sub");
-        var noSub = new MenuItem { Header = "關閉字幕", IsChecked = !subs.Any(x => x.Selected) };
-        noSub.Click += (_, _) => { _mpv.SetSubtitleTrack(0); _hud?.ShowToast("已關閉字幕"); };
-        menu.Items.Add(noSub);
-
-        foreach (var t in subs)
-        {
-            var mi = new MenuItem { Header = t.DisplayName, IsChecked = t.Selected };
-            int id = t.Id;
-            mi.Click += (_, _) => { _mpv.SetSubtitleTrack(id); _hud?.ShowToast($"字幕：{t.DisplayName}"); };
-            menu.Items.Add(mi);
-        }
-
-        menu.Items.Add(new Separator());
-        menu.Items.Add(new MenuItem { Header = "— 音訊軌道 —", IsEnabled = false });
-
-        var audios = _mpv.GetTracks("audio");
-        foreach (var t in audios)
-        {
-            var mi = new MenuItem { Header = t.DisplayName, IsChecked = t.Selected };
-            int id = t.Id;
-            mi.Click += (_, _) => { _mpv.SetAudioTrack(id); _hud?.ShowToast($"音軌：{t.DisplayName}"); };
-            menu.Items.Add(mi);
-        }
-
-        menu.IsOpen = true;
-    }
+    public void ShowMediaContextMenu(UIElement placementTarget) => _contextMenus.ShowMediaMenu(placementTarget);
+    public void ShowThumbnailContextMenu(MediaItem item, UIElement target) => _contextMenus.ShowThumbnailMenu(item, target);
+    public void ShowSortMenu(UIElement target) => _contextMenus.ShowSortMenu(target);
+    public void ShowSpeedMenu(UIElement target) => _contextMenus.ShowSpeedMenu(target);
+    public void ShowTracksMenu(UIElement target) => _contextMenus.ShowTracksMenu(target);
 
     public void CopyCurrentImageToClipboard()
     {
-        if (_currentImage?.FirstFrame is null) return;
+        var firstFrame = _photoViewport.CurrentImage?.FirstFrame;
+        if (firstFrame is null) return;
         try
         {
-            System.Windows.Clipboard.SetImage(_currentImage.FirstFrame);
+            System.Windows.Clipboard.SetImage(firstFrame);
             _hud?.ShowToast("已複製圖片至剪貼簿");
         }
         catch (Exception ex)
@@ -1427,13 +886,13 @@ public partial class MainWindow : Window
 
         if (item.IsVideo)
         {
-            list.AddRange(_mpv.GetVideoInfoDetails());
+            list.AddRange(_playback.GetVideoInfoDetails());
         }
-        else if (_currentImage != null)
+        else if (_photoViewport.CurrentImage is { } currentImage)
         {
-            list.Add(new("解析度", $"{_currentImage.PixelWidth} × {_currentImage.PixelHeight}"));
-            list.Add(new("格式", _currentImage.FormatName));
-            list.AddRange(_currentImage.ExifDetails);
+            list.Add(new("解析度", $"{currentImage.PixelWidth} × {currentImage.PixelHeight}"));
+            list.Add(new("格式", currentImage.FormatName));
+            list.AddRange(currentImage.ExifDetails);
         }
 
         return list;
