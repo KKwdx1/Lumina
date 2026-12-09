@@ -80,48 +80,71 @@
                 </Grid>
 
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button x:Name="OpenFileBtn" Content="📂 開啟" Style="{StaticResource HudButtonStyle}" ToolTip="開啟檔案 (Ctrl+O)" Click="OpenFileBtn_Click" />
-                    <Button x:Name="SortBtn" Content="⇅ 排序" Style="{StaticResource HudButtonStyle}" ToolTip="切換排序方式" Click="SortBtn_Click" />
-                    <Button x:Name="InfoBtn" Content="ⓘ" Style="{StaticResource HudButtonStyle}" ToolTip="媒體資訊 (I)" Click="InfoBtn_Click" />
-                    <Button x:Name="HelpBtn" Style="{StaticResource HudButtonStyle}" ToolTip="操作說明與快捷鍵 (F1)" Click="HelpBtn_Click" Padding="8,6">
-                        <Viewbox Width="16" Height="16">
+                    <Button x:Name="OpenFileBtn" Style="{StaticResource HudButtonStyle}" ToolTip="開啟檔案 (Ctrl+O)" Click="OpenFileBtn_Click" Height="28" Padding="9,0">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Viewbox Width="15" Height="15" Margin="0,0,5,0" VerticalAlignment="Center">
+                                <Canvas Width="24" Height="24">
+                                    <Path Style="{StaticResource HeroIconPathStyle}" Data="{StaticResource HeroIcon.FolderOpen}" />
+                                </Canvas>
+                            </Viewbox>
+                            <TextBlock Text="開啟" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="SortBtn" Style="{StaticResource HudButtonStyle}" ToolTip="切換排序方式" Click="SortBtn_Click" Height="28" Padding="9,0">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Viewbox Width="15" Height="15" Margin="0,0,5,0" VerticalAlignment="Center">
+                                <Canvas Width="24" Height="24">
+                                    <Path Style="{StaticResource HeroIconPathStyle}" Data="{StaticResource HeroIcon.ArrowsUpDown}" />
+                                </Canvas>
+                            </Viewbox>
+                            <TextBlock Text="排序" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="InfoBtn" Style="{StaticResource HudButtonStyle}" ToolTip="媒體資訊 (I)" Click="InfoBtn_Click" Width="32" Height="28" Padding="0">
+                        <Viewbox Width="16" Height="16" VerticalAlignment="Center">
                             <Canvas Width="24" Height="24">
-                                <Path Stroke="{StaticResource TextPrimaryBrush}"
-                                      StrokeThickness="1.75"
-                                      StrokeStartLineCap="Round"
-                                      StrokeEndLineCap="Round"
-                                      StrokeLineJoin="Round"
-                                      Data="M9.879 7.519c1.172-1.025 3.071-1.025 4.243 0 1.171 1.025 1.171 2.687 0 3.712-.206.18-.433.33-.67.442-.746.361-1.452.999-1.452 1.827v.75M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9 5.25h.008v.008H12v-.008Z" />
+                                <Path Style="{StaticResource HeroIconPathStyle}" Data="{StaticResource HeroIcon.InformationCircle}" />
                             </Canvas>
                         </Viewbox>
                     </Button>
-                    <Button x:Name="SettingsBtn" Style="{StaticResource HudButtonStyle}" ToolTip="設定與檔案關聯" Click="SettingsBtn_Click" Padding="8,6">
-                        <Path Width="15" Height="15" Stretch="Uniform"
-                              Fill="{StaticResource TextPrimaryBrush}"
-                              Data="M19.14,12.94 C19.18,12.64 19.2,12.33 19.2,12 C19.2,11.68 19.18,11.36 19.13,11.06 L21.16,9.48 C21.34,9.34 21.39,9.07 21.28,8.87 L19.36,5.55 C19.24,5.33 18.99,5.26 18.77,5.33 L16.38,6.29 C15.88,5.91 15.35,5.59 14.76,5.35 L14.4,2.81 C14.36,2.57 14.16,2.4 13.92,2.4 L10.08,2.4 C9.84,2.4 9.65,2.57 9.61,2.81 L9.25,5.35 C8.66,5.59 8.12,5.92 7.63,6.29 L5.24,5.33 C5.02,5.25 4.77,5.33 4.65,5.55 L2.74,8.87 C2.62,9.08 2.66,9.34 2.86,9.48 L4.89,11.06 C4.84,11.36 4.8,11.69 4.8,12 C4.8,12.31 4.82,12.64 4.87,12.94 L2.84,14.52 C2.66,14.66 2.61,14.93 2.72,15.13 L4.64,18.45 C4.76,18.67 5.01,18.74 5.23,18.67 L7.62,17.71 C8.12,18.09 8.65,18.41 9.24,18.65 L9.6,21.19 C9.65,21.43 9.84,21.6 10.08,21.6 L13.92,21.6 C14.16,21.6 14.36,21.43 14.39,21.19 L14.75,18.65 C15.34,18.41 15.88,18.09 16.37,17.71 L18.76,18.67 C18.98,18.75 19.23,18.67 19.35,18.45 L21.27,15.13 C21.39,14.91 21.34,14.66 21.15,14.52 L19.14,12.94 Z M12,15.6 C10.02,15.6 8.4,13.98 8.4,12 C8.4,10.02 10.02,8.4 12,8.4 C13.98,8.4 15.6,10.02 15.6,12 C15.6,13.98 13.98,15.6 12,15.6 Z" />
+                    <Button x:Name="HelpBtn" Style="{StaticResource HudButtonStyle}" ToolTip="操作說明與快捷鍵 (F1)" Click="HelpBtn_Click" Width="32" Height="28" Padding="0">
+                        <Viewbox Width="16" Height="16" VerticalAlignment="Center">
+                            <Canvas Width="24" Height="24">
+                                <Path Style="{StaticResource HeroIconPathStyle}" Data="{StaticResource HeroIcon.QuestionMarkCircle}" />
+                            </Canvas>
+                        </Viewbox>
+                    </Button>
+                    <Button x:Name="SettingsBtn" Style="{StaticResource HudButtonStyle}" ToolTip="設定與檔案關聯" Click="SettingsBtn_Click" Width="32" Height="28" Padding="0">
+                        <Viewbox Width="16" Height="16" VerticalAlignment="Center">
+                            <Canvas Width="24" Height="24">
+                                <Path Style="{StaticResource HeroIconPathStyle}" Data="{StaticResource HeroIcon.Cog6Tooth}" />
+                            </Canvas>
+                        </Viewbox>
                     </Button>
 
                     <Border Width="1" Height="16" Background="#22FFFFFF" Margin="6,0" />
 
                     <Button Style="{StaticResource HudButtonStyle}" ToolTip="最小化" Click="MinBtn_Click" Width="34" Height="28" Padding="0">
-                        <Path Width="10" Height="10" Data="M 0,5 L 10,5"
-                              Stroke="{StaticResource TextPrimaryBrush}" StrokeThickness="1.2" SnapsToDevicePixels="True" />
+                        <Viewbox Width="14" Height="14">
+                            <Canvas Width="24" Height="24">
+                                <Path Style="{StaticResource HeroIconPathStyle}" Data="{StaticResource HeroIcon.Minus}" />
+                            </Canvas>
+                        </Viewbox>
                     </Button>
                     <Button x:Name="MaxBtn" Style="{StaticResource HudButtonStyle}" ToolTip="最大化 / 還原" Click="MaxBtn_Click" Width="34" Height="28" Padding="0">
-                        <Grid Width="10" Height="10">
-                            <Path x:Name="MaxIconMaximize"
-                                  Data="M 0.5,0.5 L 9.5,0.5 L 9.5,9.5 L 0.5,9.5 Z"
-                                  Stroke="{StaticResource TextPrimaryBrush}" StrokeThickness="1.2" SnapsToDevicePixels="True" />
-                            <Path x:Name="MaxIconRestore"
-                                  Data="M 2.5,0.5 L 9.5,0.5 L 9.5,7.5 M 0.5,2.5 L 7.5,2.5 L 7.5,9.5 L 0.5,9.5 Z"
-                                  Stroke="{StaticResource TextPrimaryBrush}" StrokeThickness="1.2" SnapsToDevicePixels="True"
-                                  Visibility="Collapsed" />
-                        </Grid>
+                        <Viewbox Width="13" Height="13">
+                            <Canvas Width="24" Height="24">
+                                <Path x:Name="MaxIconMaximize" Style="{StaticResource HeroIconPathStyle}" Data="{StaticResource HeroIcon.Stop}" />
+                                <Path x:Name="MaxIconRestore" Style="{StaticResource HeroIconPathStyle}" Data="{StaticResource HeroIcon.Square2Stack}" Visibility="Collapsed" />
+                            </Canvas>
+                        </Viewbox>
                     </Button>
                     <Button Style="{StaticResource CloseButtonStyle}" ToolTip="關閉 (Esc)" Click="CloseBtn_Click" Width="34" Height="28" Padding="0">
-                        <Path Width="10" Height="10" Data="M 1,1 L 9,9 M 9,1 L 1,9"
-                              Stroke="{StaticResource TextPrimaryBrush}" StrokeThickness="1.3"
-                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" SnapsToDevicePixels="True" />
+                        <Viewbox Width="14" Height="14">
+                            <Canvas Width="24" Height="24">
+                                <Path Style="{StaticResource HeroIconPathStyle}" Data="{StaticResource HeroIcon.XMark}" />
+                            </Canvas>
+                        </Viewbox>
                     </Button>
                 </StackPanel>
             </Grid>
@@ -130,20 +153,30 @@
         <!-- Left / Right Quick Nav Arrows (subtle hover buttons) -->
         <Button x:Name="PrevArrowBtn"
                 HorizontalAlignment="Left" VerticalAlignment="Center"
-                Margin="14,0,0,0" Width="40" Height="64"
-                Content="‹" FontSize="28"
+                Margin="14,0,0,0" Width="40" Height="64" Padding="0"
                 Background="#6615171E"
                 Style="{StaticResource HudButtonStyle}"
                 Click="PrevBtn_Click"
-                MouseEnter="HudArea_MouseEnter" MouseLeave="HudArea_MouseLeave" />
+                MouseEnter="HudArea_MouseEnter" MouseLeave="HudArea_MouseLeave">
+            <Viewbox Width="24" Height="24">
+                <Canvas Width="24" Height="24">
+                    <Path Style="{StaticResource HeroIconPathStyle}" Data="{StaticResource HeroIcon.ChevronLeft}" />
+                </Canvas>
+            </Viewbox>
+        </Button>
         <Button x:Name="NextArrowBtn"
                 HorizontalAlignment="Right" VerticalAlignment="Center"
-                Margin="0,0,14,0" Width="40" Height="64"
-                Content="›" FontSize="28"
+                Margin="0,0,14,0" Width="40" Height="64" Padding="0"
                 Background="#6615171E"
                 Style="{StaticResource HudButtonStyle}"
                 Click="NextBtn_Click"
-                MouseEnter="HudArea_MouseEnter" MouseLeave="HudArea_MouseLeave" />
+                MouseEnter="HudArea_MouseEnter" MouseLeave="HudArea_MouseLeave">
+            <Viewbox Width="24" Height="24">
+                <Canvas Width="24" Height="24">
+                    <Path Style="{StaticResource HeroIconPathStyle}" Data="{StaticResource HeroIcon.ChevronRight}" />
+                </Canvas>
+            </Viewbox>
+        </Button>
 
         <!-- Toast Notification Pill -->
         <Border x:Name="ToastPill"
@@ -198,7 +231,13 @@
             <StackPanel>
                 <Grid Margin="0,0,0,8">
                     <TextBlock Text="媒體資訊" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
-                    <Button Content="✕" HorizontalAlignment="Right" Style="{StaticResource HudButtonStyle}" Padding="5,1" FontSize="11" Click="InfoBtn_Click" />
+                    <Button HorizontalAlignment="Right" Style="{StaticResource HudButtonStyle}" Padding="4" Click="InfoBtn_Click">
+                        <Viewbox Width="14" Height="14">
+                            <Canvas Width="24" Height="24">
+                                <Path Style="{StaticResource HeroIconPathStyle}" Data="{StaticResource HeroIcon.XMark}" />
+                            </Canvas>
+                        </Viewbox>
+                    </Button>
                 </Grid>
                 <ItemsControl x:Name="InfoItemsControl">
                     <ItemsControl.ItemTemplate>
@@ -259,23 +298,80 @@
 
                         <!-- Left: Prev / Play / Next / Volume -->
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <Button Content="⏮" Style="{StaticResource HudButtonStyle}" ToolTip="上一個檔案 (← / PageUp)" Click="PrevBtn_Click" />
-                            <Button x:Name="PlayPauseBtn" Content="⏸" Style="{StaticResource HudButtonStyle}" FontSize="15" ToolTip="播放/暫停 (Space)" Click="PlayPauseBtn_Click" Width="38" />
-                            <Button Content="⏭" Style="{StaticResource HudButtonStyle}" ToolTip="下一個檔案 (→ / PageDown)" Click="NextBtn_Click" />
-                            <Button x:Name="MuteBtn" Content="🔊" Style="{StaticResource HudButtonStyle}" ToolTip="靜音 (M)" Click="MuteBtn_Click" Margin="8,0,0,0" />
+                            <Button Style="{StaticResource HudButtonStyle}" ToolTip="上一個檔案 (← / PageUp)" Click="PrevBtn_Click" Padding="8,6">
+                                <Viewbox Width="16" Height="16">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Style="{StaticResource HeroIconPathStyle}" Data="{StaticResource HeroIcon.Backward}" />
+                                    </Canvas>
+                                </Viewbox>
+                            </Button>
+                            <Button x:Name="PlayPauseBtn" Style="{StaticResource HudButtonStyle}" ToolTip="播放/暫停 (Space)" Click="PlayPauseBtn_Click" Width="38" Padding="8,6">
+                                <Viewbox Width="17" Height="17">
+                                    <Canvas Width="24" Height="24">
+                                        <Path x:Name="PlayPauseIcon" Style="{StaticResource HeroIconPathStyle}" Data="{StaticResource HeroIcon.Pause}" />
+                                    </Canvas>
+                                </Viewbox>
+                            </Button>
+                            <Button Style="{StaticResource HudButtonStyle}" ToolTip="下一個檔案 (→ / PageDown)" Click="NextBtn_Click" Padding="8,6">
+                                <Viewbox Width="16" Height="16">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Style="{StaticResource HeroIconPathStyle}" Data="{StaticResource HeroIcon.Forward}" />
+                                    </Canvas>
+                                </Viewbox>
+                            </Button>
+                            <Button x:Name="MuteBtn" Style="{StaticResource HudButtonStyle}" ToolTip="靜音 (M)" Click="MuteBtn_Click" Margin="8,0,0,0" Padding="8,6">
+                                <Viewbox Width="16" Height="16">
+                                    <Canvas Width="24" Height="24">
+                                        <Path x:Name="MuteIcon" Style="{StaticResource HeroIconPathStyle}" Data="{StaticResource HeroIcon.SpeakerWave}" />
+                                    </Canvas>
+                                </Viewbox>
+                            </Button>
                             <Slider x:Name="VolumeSlider" Width="86" Minimum="0" Maximum="100" Value="80" Style="{StaticResource SleekSliderStyle}" ValueChanged="VolumeSlider_ValueChanged" Margin="2,0,6,0" />
                             <TextBlock x:Name="VolumeText" Text="80%" Foreground="{StaticResource TextSecondaryBrush}" FontSize="11.5" VerticalAlignment="Center" Width="34" />
                         </StackPanel>
 
                         <!-- Right: Loop mode / Speed / Tracks / MP3 / Filmstrip / Fullscreen -->
                         <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                            <Button x:Name="EndActionBtn" Content="🔁 單片循環" Style="{StaticResource HudButtonStyle}" ToolTip="切換播完行為" Click="EndActionBtn_Click" />
+                            <Button x:Name="EndActionBtn" Style="{StaticResource HudButtonStyle}" ToolTip="切換播完行為" Click="EndActionBtn_Click">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Viewbox Width="15" Height="15" Margin="0,0,5,0">
+                                        <Canvas Width="24" Height="24">
+                                            <Path x:Name="EndActionIcon" Style="{StaticResource HeroIconPathStyle}" Data="{StaticResource HeroIcon.ArrowPath}" />
+                                        </Canvas>
+                                    </Viewbox>
+                                    <TextBlock x:Name="EndActionText" Text="單片循環" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
                             <Button x:Name="SpeedBtn" Content="1.0x" Style="{StaticResource HudButtonStyle}" ToolTip="播放倍速" Click="SpeedBtn_Click" />
                             <Button x:Name="TracksBtn" Content="字幕/音軌" Style="{StaticResource HudButtonStyle}" ToolTip="切換字幕與音軌" Click="TracksBtn_Click" />
-                            <Button x:Name="ConvertMp3Btn" Content="🎵 轉 MP3" Style="{StaticResource HudButtonStyle}" ToolTip="背景轉檔為 MP3 至原資料夾" Click="ConvertMp3Btn_Click" />
+                            <Button x:Name="ConvertMp3Btn" Style="{StaticResource HudButtonStyle}" ToolTip="背景轉檔為 MP3 至原資料夾" Click="ConvertMp3Btn_Click">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Viewbox Width="15" Height="15" Margin="0,0,5,0">
+                                        <Canvas Width="24" Height="24">
+                                            <Path Style="{StaticResource HeroIconPathStyle}" Data="{StaticResource HeroIcon.MusicalNote}" />
+                                        </Canvas>
+                                    </Viewbox>
+                                    <TextBlock Text="轉 MP3" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
                             <Border Width="1" Height="16" Background="#22FFFFFF" Margin="4,0" />
-                            <Button Content="🎞 縮圖" Style="{StaticResource HudButtonStyle}" ToolTip="開關底部縮圖列 (T / ↑ / ↓)" Click="FilmstripToggleBtn_Click" />
-                            <Button Content="⛶" Style="{StaticResource HudButtonStyle}" ToolTip="全螢幕 (F / 雙擊)" Click="FullscreenBtn_Click" />
+                            <Button Style="{StaticResource HudButtonStyle}" ToolTip="開關底部縮圖列 (T / ↑ / ↓)" Click="FilmstripToggleBtn_Click">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Viewbox Width="15" Height="15" Margin="0,0,5,0">
+                                        <Canvas Width="24" Height="24">
+                                            <Path Style="{StaticResource HeroIconPathStyle}" Data="{StaticResource HeroIcon.Film}" />
+                                        </Canvas>
+                                    </Viewbox>
+                                    <TextBlock Text="縮圖" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button Style="{StaticResource HudButtonStyle}" ToolTip="全螢幕 (F / 雙擊)" Click="FullscreenBtn_Click" Padding="8,6">
+                                <Viewbox Width="16" Height="16">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Style="{StaticResource HeroIconPathStyle}" Data="{StaticResource HeroIcon.ArrowsPointingOut}" />
+                                    </Canvas>
+                                </Viewbox>
+                            </Button>
                         </StackPanel>
                     </Grid>
                 </StackPanel>
@@ -296,26 +392,110 @@
                     </Grid.ColumnDefinitions>
 
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <Button Content="‹ 上一張" Style="{StaticResource HudButtonStyle}" Click="PrevBtn_Click" />
-                        <Button Content="下一張 ›" Style="{StaticResource HudButtonStyle}" Click="NextBtn_Click" />
+                        <Button Style="{StaticResource HudButtonStyle}" Click="PrevBtn_Click">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Viewbox Width="15" Height="15" Margin="0,0,4,0">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Style="{StaticResource HeroIconPathStyle}" Data="{StaticResource HeroIcon.ChevronLeft}" />
+                                    </Canvas>
+                                </Viewbox>
+                                <TextBlock Text="上一張" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button Style="{StaticResource HudButtonStyle}" Click="NextBtn_Click">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="下一張" VerticalAlignment="Center" />
+                                <Viewbox Width="15" Height="15" Margin="4,0,0,0">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Style="{StaticResource HeroIconPathStyle}" Data="{StaticResource HeroIcon.ChevronRight}" />
+                                    </Canvas>
+                                </Viewbox>
+                            </StackPanel>
+                        </Button>
                         <Border Width="1" Height="16" Background="#22FFFFFF" Margin="6,0" />
-                        <Button Content="−" Style="{StaticResource HudButtonStyle}" ToolTip="縮小" Click="ZoomOutBtn_Click" />
+                        <Button Style="{StaticResource HudButtonStyle}" ToolTip="縮小" Click="ZoomOutBtn_Click" Padding="8,6">
+                            <Viewbox Width="16" Height="16">
+                                <Canvas Width="24" Height="24">
+                                    <Path Style="{StaticResource HeroIconPathStyle}" Data="{StaticResource HeroIcon.MagnifyingGlassMinus}" />
+                                </Canvas>
+                            </Viewbox>
+                        </Button>
                         <Button x:Name="ActualZoomBtn" Content="100%" Style="{StaticResource HudButtonStyle}" ToolTip="目前真實比例（點擊切換至 100% 原尺寸 / 快捷鍵 1）" Click="ActualZoomBtn_Click" MinWidth="52" />
-                        <Button Content="+" Style="{StaticResource HudButtonStyle}" ToolTip="放大" Click="ZoomInBtn_Click" />
+                        <Button Style="{StaticResource HudButtonStyle}" ToolTip="放大" Click="ZoomInBtn_Click" Padding="8,6">
+                            <Viewbox Width="16" Height="16">
+                                <Canvas Width="24" Height="24">
+                                    <Path Style="{StaticResource HeroIconPathStyle}" Data="{StaticResource HeroIcon.MagnifyingGlassPlus}" />
+                                </Canvas>
+                            </Viewbox>
+                        </Button>
                         <Button x:Name="FitZoomBtn" Content="符合" Style="{StaticResource HudButtonStyle}" ToolTip="符合視窗大小 (0)" Click="FitZoomBtn_Click" Margin="2,0,0,0" />
                     </StackPanel>
 
                     <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Button Content="↺" Style="{StaticResource HudButtonStyle}" ToolTip="逆時針旋轉 90° (Shift+R)" Click="RotateLeftBtn_Click" />
-                        <Button Content="↻" Style="{StaticResource HudButtonStyle}" ToolTip="順時針旋轉 90° (R)" Click="RotateRightBtn_Click" />
-                        <Button Content="⇄" Style="{StaticResource HudButtonStyle}" ToolTip="水平翻轉" Click="FlipHBtn_Click" />
-                        <Button Content="⇅" Style="{StaticResource HudButtonStyle}" ToolTip="垂直翻轉" Click="FlipVBtn_Click" />
+                        <Button Style="{StaticResource HudButtonStyle}" ToolTip="逆時針旋轉 90° (Shift+R)" Click="RotateLeftBtn_Click" Padding="8,6">
+                            <Viewbox Width="16" Height="16">
+                                <Canvas Width="24" Height="24">
+                                    <Path Style="{StaticResource HeroIconPathStyle}" Data="{StaticResource HeroIcon.ArrowUturnLeft}" />
+                                </Canvas>
+                            </Viewbox>
+                        </Button>
+                        <Button Style="{StaticResource HudButtonStyle}" ToolTip="順時針旋轉 90° (R)" Click="RotateRightBtn_Click" Padding="8,6">
+                            <Viewbox Width="16" Height="16">
+                                <Canvas Width="24" Height="24">
+                                    <Path Style="{StaticResource HeroIconPathStyle}" Data="{StaticResource HeroIcon.ArrowUturnRight}" />
+                                </Canvas>
+                            </Viewbox>
+                        </Button>
+                        <Button Style="{StaticResource HudButtonStyle}" ToolTip="水平翻轉" Click="FlipHBtn_Click" Padding="8,6">
+                            <Viewbox Width="16" Height="16">
+                                <Canvas Width="24" Height="24">
+                                    <Path Style="{StaticResource HeroIconPathStyle}" Data="{StaticResource HeroIcon.ArrowsRightLeft}" />
+                                </Canvas>
+                            </Viewbox>
+                        </Button>
+                        <Button Style="{StaticResource HudButtonStyle}" ToolTip="垂直翻轉" Click="FlipVBtn_Click" Padding="8,6">
+                            <Viewbox Width="16" Height="16">
+                                <Canvas Width="24" Height="24">
+                                    <Path Style="{StaticResource HeroIconPathStyle}" Data="{StaticResource HeroIcon.ArrowsUpDown}" />
+                                </Canvas>
+                            </Viewbox>
+                        </Button>
                         <Border Width="1" Height="16" Background="#22FFFFFF" Margin="4,0" />
-                        <Button x:Name="CropBtn" Content="✂ 裁切" Style="{StaticResource HudButtonStyle}" ToolTip="裁切照片 (C)" Click="CropBtn_Click" />
-                        <Button Content="🗑" Style="{StaticResource HudButtonStyle}" ToolTip="移至資源回收筒 (Delete)" Click="DeleteBtn_Click" />
+                        <Button x:Name="CropBtn" Style="{StaticResource HudButtonStyle}" ToolTip="裁切照片 (C)" Click="CropBtn_Click">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Viewbox Width="15" Height="15" Margin="0,0,5,0">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Style="{StaticResource HeroIconPathStyle}" Data="{StaticResource HeroIcon.Scissors}" />
+                                    </Canvas>
+                                </Viewbox>
+                                <TextBlock Text="裁切" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button Style="{StaticResource HudButtonStyle}" ToolTip="移至資源回收筒 (Delete)" Click="DeleteBtn_Click" Padding="8,6">
+                            <Viewbox Width="16" Height="16">
+                                <Canvas Width="24" Height="24">
+                                    <Path Style="{StaticResource HeroIconPathStyle}" Data="{StaticResource HeroIcon.Trash}" />
+                                </Canvas>
+                            </Viewbox>
+                        </Button>
                         <Border Width="1" Height="16" Background="#22FFFFFF" Margin="4,0" />
-                        <Button Content="🎞 縮圖" Style="{StaticResource HudButtonStyle}" ToolTip="開關底部縮圖列 (T / ↑ / ↓)" Click="FilmstripToggleBtn_Click" />
-                        <Button Content="⛶" Style="{StaticResource HudButtonStyle}" ToolTip="全螢幕 (F / 雙擊)" Click="FullscreenBtn_Click" />
+                        <Button Style="{StaticResource HudButtonStyle}" ToolTip="開關底部縮圖列 (T / ↑ / ↓)" Click="FilmstripToggleBtn_Click">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Viewbox Width="15" Height="15" Margin="0,0,5,0">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Style="{StaticResource HeroIconPathStyle}" Data="{StaticResource HeroIcon.Film}" />
+                                    </Canvas>
+                                </Viewbox>
+                                <TextBlock Text="縮圖" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button Style="{StaticResource HudButtonStyle}" ToolTip="全螢幕 (F / 雙擊)" Click="FullscreenBtn_Click" Padding="8,6">
+                            <Viewbox Width="16" Height="16">
+                                <Canvas Width="24" Height="24">
+                                    <Path Style="{StaticResource HeroIconPathStyle}" Data="{StaticResource HeroIcon.ArrowsPointingOut}" />
+                                </Canvas>
+                            </Viewbox>
+                        </Button>
                     </StackPanel>
                 </Grid>
             </Border>

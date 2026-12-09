@@ -145,7 +145,8 @@ public partial class HudOverlayWindow : Window, IHudStateView
 
     public void UpdateZoomText(string text) => ActualZoomBtn.Content = text;
 
-    public void UpdateVideoPlayState(bool isPaused) => PlayPauseBtn.Content = isPaused ? "▶" : "⏸";
+    public void UpdateVideoPlayState(bool isPaused) =>
+        PlayPauseIcon.Data = (System.Windows.Media.Geometry)FindResource(isPaused ? "HeroIcon.Play" : "HeroIcon.Pause");
 
     public void UpdateVideoTime(double pos, double dur)
     {
@@ -162,19 +163,21 @@ public partial class HudOverlayWindow : Window, IHudStateView
         _suppressVolumeEvent = true;
         VolumeSlider.Value = Math.Clamp(volume, 0, 100);
         VolumeText.Text = muted ? "靜音" : $"{(int)Math.Round(volume)}%";
-        MuteBtn.Content = muted || volume <= 0 ? "🔇" : volume < 45 ? "🔉" : "🔊";
+        MuteIcon.Data = (System.Windows.Media.Geometry)FindResource(muted || volume <= 0 ? "HeroIcon.SpeakerXMark" : "HeroIcon.SpeakerWave");
         _suppressVolumeEvent = false;
     }
 
     public void UpdateEndActionUi(VideoEndAction action)
     {
-        EndActionBtn.Content = action switch
+        var (iconKey, label) = action switch
         {
-            VideoEndAction.Loop => "🔁 單片循環",
-            VideoEndAction.NextFile => "⏭ 播完下一檔",
-            VideoEndAction.PauseAtEnd => "⏹ 停在結尾",
-            _ => "🔁 單片循環"
+            VideoEndAction.Loop => ("HeroIcon.ArrowPath", "單片循環"),
+            VideoEndAction.NextFile => ("HeroIcon.Forward", "播完下一檔"),
+            VideoEndAction.PauseAtEnd => ("HeroIcon.Stop", "停在結尾"),
+            _ => ("HeroIcon.ArrowPath", "單片循環")
         };
+        EndActionIcon.Data = (System.Windows.Media.Geometry)FindResource(iconKey);
+        EndActionText.Text = label;
     }
 
     public void UpdateSpeedUi(double speed) => SpeedBtn.Content = $"{speed:0.##}x";

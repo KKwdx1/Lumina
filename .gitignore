@@ -13,6 +13,9 @@ dist/
 # Knowledge graph & AI agent artifacts
 graphify-out/
 HANDOFF.md
+CLAUDE.md
+AGENTS.md
+GEMINI.md
 .agent/
 .claude/
 .cursor/
