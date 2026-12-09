@@ -58,7 +58,7 @@
 
 ## 快速開始
 
-1. 直接執行 [Lumina.exe](dist/Lumina/Lumina.exe)（免安裝綠色版，搬移時請將整個 `dist/Lumina/` 資料夾一起複製）。
+1. 從 **GitHub Releases** 下載免安裝綠色版壓縮檔（`Lumina-win-x64.zip`），解壓後直接執行 `Lumina.exe`（搬移時請將整個資料夾一起複製）。
 2. 點擊右上角 **⚙ 設定** → **註冊檔案關聯與右鍵選單**（無需系統管理員權限），再點擊 **開啟 Windows 預設應用程式** 套用預設開啟程式。
 3. 如需使用「影片轉 MP3」功能，請將 `ffmpeg.exe` 放置於 `Lumina.exe` 同資料夾，或加入系統 `PATH` 環境變數（設定視窗會顯示偵測狀態）。
 
@@ -119,10 +119,14 @@ Lumina.exe -n "D:\Media\video.mp4"
 
 - **框架**：.NET 8.0（WPF + WindowsFormsHost，`win-x64`）
 - **影像引擎**：Windows Imaging Component (WIC) + `Magick.NET-Q8-x64`
-- **影片引擎**：`libmpv-2.dll`（位於 `libs/`，建置時自動複製）
+- **影片引擎**：`libmpv-2.dll`（因單檔超過 GitHub 100 MB 上限未納入版控；從原始碼建置時請將 x64 版 `libmpv-2.dll` 放至 `libs/libmpv-2.dll`，建置時會自動複製）
 - **轉檔工具**：`ffmpeg.exe`（選用，優先讀取程式同資料夾或系統 `PATH`）
 
-### 重新打包綠色版
+### 從原始碼建置、測試與打包綠色版
 ```powershell
+# 執行單元測試
+dotnet test Lumina.sln -c Release
+
+# 重新打包免安裝綠色版
 dotnet publish src/Lumina/Lumina.csproj -c Release -r win-x64 --no-self-contained -o dist/Lumina
 ```

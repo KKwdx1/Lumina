@@ -10,8 +10,16 @@ dist/
 .vs/
 .vscode/
 
-# Knowledge graph outputs
+# Knowledge graph & AI agent artifacts
 graphify-out/
+HANDOFF.md
+.agent/
+.claude/
+.cursor/
+.gemini/
+
+# Large native binaries (>100 MB GitHub limit; distributed via Releases)
+libs/*.dll
 
 # Local runtime settings
 lumina.settings.json
