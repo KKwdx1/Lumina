@@ -1,0 +1,82 @@
+<UserControl x:Class="Lumina.Controls.CropOverlay"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Background="Transparent"
+             Visibility="Collapsed">
+    <Grid x:Name="RootGrid">
+        <!-- Dimmed exterior masks -->
+        <Canvas x:Name="MaskCanvas" IsHitTestVisible="False">
+            <Rectangle x:Name="MaskTop" Fill="#A8000000" />
+            <Rectangle x:Name="MaskBottom" Fill="#A8000000" />
+            <Rectangle x:Name="MaskLeft" Fill="#A8000000" />
+            <Rectangle x:Name="MaskRight" Fill="#A8000000" />
+        </Canvas>
+
+        <!-- Interactive crop box -->
+        <Canvas x:Name="CropCanvas">
+            <Border x:Name="CropBox"
+                    BorderBrush="#FFFFFF"
+                    BorderThickness="1.5"
+                    Background="#01000000"
+                    Cursor="SizeAll">
+                <Grid>
+                    <!-- Rule of thirds grid -->
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition />
+                        <ColumnDefinition />
+                        <ColumnDefinition />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition />
+                        <RowDefinition />
+                        <RowDefinition />
+                    </Grid.RowDefinitions>
+                    <Border Grid.Column="1" Grid.RowSpan="3" BorderBrush="#55FFFFFF" BorderThickness="0.8,0,0.8,0" IsHitTestVisible="False" />
+                    <Border Grid.Row="1" Grid.ColumnSpan="3" BorderBrush="#55FFFFFF" BorderThickness="0,0.8,0,0.8" IsHitTestVisible="False" />
+                </Grid>
+            </Border>
+
+            <!-- 8 Resize Handles -->
+            <Border x:Name="HandleNW" Width="12" Height="12" Background="#FFFFFF" CornerRadius="2" Cursor="SizeNWSE" Tag="NW" />
+            <Border x:Name="HandleN"  Width="18" Height="8"  Background="#FFFFFF" CornerRadius="2" Cursor="SizeNS"   Tag="N" />
+            <Border x:Name="HandleNE" Width="12" Height="12" Background="#FFFFFF" CornerRadius="2" Cursor="SizeNESW" Tag="NE" />
+            <Border x:Name="HandleE"  Width="8"  Height="18" Background="#FFFFFF" CornerRadius="2" Cursor="SizeWE"   Tag="E" />
+            <Border x:Name="HandleSE" Width="12" Height="12" Background="#FFFFFF" CornerRadius="2" Cursor="SizeNWSE" Tag="SE" />
+            <Border x:Name="HandleS"  Width="18" Height="8"  Background="#FFFFFF" CornerRadius="2" Cursor="SizeNS"   Tag="S" />
+            <Border x:Name="HandleSW" Width="12" Height="12" Background="#FFFFFF" CornerRadius="2" Cursor="SizeNESW" Tag="SW" />
+            <Border x:Name="HandleW"  Width="8"  Height="18" Background="#FFFFFF" CornerRadius="2" Cursor="SizeWE"   Tag="W" />
+
+            <!-- Size Badge -->
+            <Border x:Name="SizeBadge" Background="#CC15171E" BorderBrush="#33FFFFFF" BorderThickness="1" CornerRadius="4" Padding="6,2" IsHitTestVisible="False">
+                <TextBlock x:Name="SizeBadgeText" Foreground="#F2F4F8" FontSize="11" FontFamily="Consolas, Segoe UI" Text="0 × 0" />
+            </Border>
+        </Canvas>
+
+        <!-- Bottom Floating Crop Toolbar -->
+        <Border VerticalAlignment="Bottom"
+                HorizontalAlignment="Center"
+                Margin="0,0,0,22"
+                Background="#EE161820"
+                BorderBrush="#30FFFFFF"
+                BorderThickness="1"
+                CornerRadius="10"
+                Padding="10,7">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock Text="比例：" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="2,0,4,0" FontSize="12" />
+                <Button x:Name="RatioFreeBtn" Content="自由" Style="{StaticResource HudButtonStyle}" Click="RatioBtn_Click" Tag="free" />
+                <Button x:Name="RatioOrigBtn" Content="原圖" Style="{StaticResource HudButtonStyle}" Click="RatioBtn_Click" Tag="orig" />
+                <Button x:Name="Ratio11Btn"   Content="1:1"  Style="{StaticResource HudButtonStyle}" Click="RatioBtn_Click" Tag="1:1" />
+                <Button x:Name="Ratio43Btn"   Content="4:3"  Style="{StaticResource HudButtonStyle}" Click="RatioBtn_Click" Tag="4:3" />
+                <Button x:Name="Ratio169Btn"  Content="16:9" Style="{StaticResource HudButtonStyle}" Click="RatioBtn_Click" Tag="16:9" />
+                <Button x:Name="Ratio32Btn"   Content="3:2"  Style="{StaticResource HudButtonStyle}" Click="RatioBtn_Click" Tag="3:2" />
+
+                <Border Width="1" Height="18" Background="#28FFFFFF" Margin="8,0" />
+
+                <Button x:Name="SaveCopyBtn" Content="另存 _crop (Enter)" Style="{StaticResource AccentButtonStyle}" Click="SaveCopyBtn_Click" Margin="0,0,6,0" />
+                <Button x:Name="OverwriteBtn" Content="覆蓋原檔" Style="{StaticResource HudButtonStyle}" Click="OverwriteBtn_Click" Margin="0,0,4,0" />
+                <Button x:Name="CopyClipBtn" Content="複製剪貼簿" Style="{StaticResource HudButtonStyle}" Click="CopyClipBtn_Click" Margin="0,0,4,0" />
+                <Button x:Name="CancelBtn" Content="取消 (Esc)" Style="{StaticResource HudButtonStyle}" Click="CancelBtn_Click" />
+            </StackPanel>
+        </Border>
+    </Grid>
+</UserControl>

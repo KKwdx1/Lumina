@@ -1,0 +1,17 @@
+# Build & publish artifacts
+bin/
+obj/
+dist/
+*.user
+*.suo
+*.cache
+
+# IDE
+.vs/
+.vscode/
+
+# Knowledge graph outputs
+graphify-out/
+
+# Local runtime settings
+lumina.settings.json

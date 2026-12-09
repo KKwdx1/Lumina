@@ -1,0 +1,106 @@
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Interop;
+using Lumina.Models;
+using Lumina.Services;
+
+namespace Lumina.Views;
+
+public partial class SettingsWindow : Window
+{
+    private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+
+    [DllImport("dwmapi.dll", PreserveSig = true)]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+    private readonly AppSettings _settings;
+
+    public SettingsWindow(AppSettings settings)
+    {
+        InitializeComponent();
+        _settings = settings;
+
+        LoadState();
+    }
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        try
+        {
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != IntPtr.Zero)
+            {
+                int dark = 1;
+                _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
+            }
+        }
+        catch { }
+    }
+
+    private void LoadState()
+    {
+        RefreshAssocStatus();
+
+        var ffmpeg = FfmpegService.FindFfmpegPath();
+        FfmpegStatusText.Text = string.IsNullOrEmpty(ffmpeg)
+            ? "未偵測到 ffmpeg.exe（請放置於 Lumina 資料夾或加入系統 PATH）"
+            : $"已偵測到：{ffmpeg}";
+
+        foreach (ComboBoxItem item in BitrateCombo.Items)
+        {
+            if (int.TryParse(item.Tag?.ToString(), out int br) && br == _settings.Mp3BitrateKbps)
+            {
+                BitrateCombo.SelectedItem = item;
+                break;
+            }
+        }
+
+        HwdecCheck.IsChecked = _settings.HardwareDecoding;
+        ConfirmDeleteCheck.IsChecked = _settings.ConfirmBeforeDelete;
+        MultiInstanceCheck.IsChecked = _settings.AllowMultipleInstances;
+    }
+
+    private void RefreshAssocStatus()
+    {
+        bool reg = FileAssociationService.IsRegistered();
+        AssocStatusText.Text = reg
+            ? "狀態：已註冊（已加入 Windows「開啟檔案」與右鍵「用 Lumina 在新視窗開啟」）"
+            : "狀態：尚未註冊（點擊下方按鈕即可免管理員權限一鍵註冊）";
+    }
+
+    private void RegisterAssocBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var (ok, msg) = FileAssociationService.Register();
+        RefreshAssocStatus();
+        System.Windows.MessageBox.Show(this, msg, ok ? "註冊成功" : "註冊失敗",
+            MessageBoxButton.OK, ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
+    }
+
+    private void UnregisterAssocBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var (ok, msg) = FileAssociationService.Unregister();
+        RefreshAssocStatus();
+        System.Windows.MessageBox.Show(this, msg, ok ? "已解除" : "解除失敗",
+            MessageBoxButton.OK, ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
+    }
+
+    private void OpenDefaultAppsBtn_Click(object sender, RoutedEventArgs e) =>
+        FileAssociationService.OpenWindowsDefaultAppsSettings();
+
+    private void SaveCloseBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (BitrateCombo.SelectedItem is ComboBoxItem cbi &&
+            int.TryParse(cbi.Tag?.ToString(), out int br))
+        {
+            _settings.Mp3BitrateKbps = br;
+        }
+        _settings.HardwareDecoding = HwdecCheck.IsChecked == true;
+        _settings.ConfirmBeforeDelete = ConfirmDeleteCheck.IsChecked == true;
+        _settings.AllowMultipleInstances = MultiInstanceCheck.IsChecked == true;
+        SettingsService.Save(_settings);
+        DialogResult = true;
+        Close();
+    }
+}
