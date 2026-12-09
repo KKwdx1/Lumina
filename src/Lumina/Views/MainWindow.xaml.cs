@@ -432,42 +432,60 @@ public partial class MainWindow : Window
             _hud?.UpdateHeader(cur.FileName, _navigator.CurrentIndex, _navigator.Count, BuildHeaderSummary(cur));
     }
 
-    private async void OnCurrentItemChanged(MediaItem? item)
+    private void OnCurrentItemChanged(MediaItem? item)
     {
-        _loadCts?.Cancel();
+        var oldCts = _loadCts;
         _loadCts = new CancellationTokenSource();
+        if (oldCts is not null)
+        {
+            try { oldCts.Cancel(); } catch { }
+            oldCts.Dispose();
+        }
         var ct = _loadCts.Token;
+        _ = HandleCurrentItemChangedAsync(item, ct);
+    }
 
-        _animTimer.Stop();
-        EndPhotoCrop();
-
-        if (item is null)
+    private async Task HandleCurrentItemChangedAsync(MediaItem? item, CancellationToken ct)
+    {
+        try
         {
-            StopVideo();
-            _currentImage = null;
-            PhotoImage.Source = null;
-            PhotoViewport.Visibility = Visibility.Collapsed;
-            VideoHost.Visibility = Visibility.Collapsed;
-            WelcomePanel.Visibility = Visibility.Visible;
-            Title = "Lumina";
-            _hud?.UpdateHeader("Lumina", -1, 0, "");
-            _hud?.SetMode(false, false, false);
-            return;
+            _animTimer.Stop();
+            EndPhotoCrop();
+
+            if (item is null)
+            {
+                StopVideo();
+                _currentImage = null;
+                PhotoImage.Source = null;
+                PhotoViewport.Visibility = Visibility.Collapsed;
+                VideoHost.Visibility = Visibility.Collapsed;
+                WelcomePanel.Visibility = Visibility.Visible;
+                Title = "Lumina";
+                _hud?.UpdateHeader("Lumina", -1, 0, "");
+                _hud?.SetMode(false, false, false);
+                return;
+            }
+
+            WelcomePanel.Visibility = Visibility.Collapsed;
+            Title = $"{item.FileName} - Lumina";
+            _hud?.UpdateHeader(item.FileName, _navigator.CurrentIndex, _navigator.Count, BuildHeaderSummary(item));
+            if (_settings.ShowFilmstrip)
+                _hud?.ScrollFilmstripTo(item);
+
+            if (item.IsVideo)
+            {
+                await ShowVideoAsync(item);
+            }
+            else
+            {
+                await ShowImageAsync(item, ct);
+            }
         }
-
-        WelcomePanel.Visibility = Visibility.Collapsed;
-        Title = $"{item.FileName} - Lumina";
-        _hud?.UpdateHeader(item.FileName, _navigator.CurrentIndex, _navigator.Count, BuildHeaderSummary(item));
-        if (_settings.ShowFilmstrip)
-            _hud?.ScrollFilmstripTo(item);
-
-        if (item.IsVideo)
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
         {
-            await ShowVideoAsync(item);
-        }
-        else
-        {
-            await ShowImageAsync(item, ct);
+            LoadingBadge.Visibility = Visibility.Collapsed;
+            _hud?.ShowToast($"載入失敗：{ex.Message}");
         }
     }
 
@@ -794,7 +812,12 @@ public partial class MainWindow : Window
         _hud?.SetMode(HasMedia, CurrentMediaItem?.IsVideo == true, isCropActive: false);
     }
 
-    private async void OnCropConfirmed(Int32Rect pixelRect, CropSaveMode mode)
+    private void OnCropConfirmed(Int32Rect pixelRect, CropSaveMode mode)
+    {
+        _ = HandleCropConfirmedAsync(pixelRect, mode);
+    }
+
+    private async Task HandleCropConfirmedAsync(Int32Rect pixelRect, CropSaveMode mode)
     {
         var item = CurrentMediaItem;
         if (item is null) return;
@@ -802,17 +825,27 @@ public partial class MainWindow : Window
         EndPhotoCrop();
         LoadingBadge.Visibility = Visibility.Visible;
 
-        var res = await ImageCropService.CropAsync(
-            item.FullPath, pixelRect, _rotationDegrees, _flipH, _flipV, mode);
-
-        LoadingBadge.Visibility = Visibility.Collapsed;
-        _hud?.ShowToast(res.Message);
-
-        if (res.Success && mode == CropSaveMode.OverwriteOriginal)
+        try
         {
-            _imageLoader.Invalidate(item.FullPath);
-            item.Thumbnail = null;
-            OnCurrentItemChanged(item);
+            var res = await ImageCropService.CropAsync(
+                item.FullPath, pixelRect, _rotationDegrees, _flipH, _flipV, mode);
+
+            _hud?.ShowToast(res.Message);
+
+            if (res.Success && mode == CropSaveMode.OverwriteOriginal)
+            {
+                _imageLoader.Invalidate(item.FullPath);
+                item.Thumbnail = null;
+                OnCurrentItemChanged(item);
+            }
+        }
+        catch (Exception ex)
+        {
+            _hud?.ShowToast($"裁切失敗：{ex.Message}");
+        }
+        finally
+        {
+            LoadingBadge.Visibility = Visibility.Collapsed;
         }
     }
 
@@ -954,7 +987,9 @@ public partial class MainWindow : Window
         });
     }
 
-    public async void ConvertCurrentVideoToMp3()
+    public void ConvertCurrentVideoToMp3() => _ = ConvertCurrentVideoToMp3Async();
+
+    public async Task ConvertCurrentVideoToMp3Async()
     {
         var item = CurrentMediaItem;
         if (item is null || !item.IsVideo) return;
@@ -966,15 +1001,24 @@ public partial class MainWindow : Window
         _hud?.UpdateMp3Progress(true, targetName, 0);
         _hud?.ShowToast($"開始背景轉 MP3：{targetName}");
 
-        var res = await FfmpegService.ConvertVideoToMp3Async(
-            targetPath,
-            _settings.Mp3BitrateKbps,
-            pct => Dispatcher.BeginInvoke(() => _hud?.UpdateMp3Progress(true, targetName, pct)));
+        try
+        {
+            var res = await FfmpegService.ConvertVideoToMp3Async(
+                targetPath,
+                _settings.Mp3BitrateKbps,
+                pct => Dispatcher.BeginInvoke(() => _hud?.UpdateMp3Progress(true, targetName, pct)));
 
-        if (Interlocked.Decrement(ref _activeMp3Jobs) <= 0)
-            _hud?.UpdateMp3Progress(false);
-
-        _hud?.ShowToast(res.Message);
+            _hud?.ShowToast(res.Message);
+        }
+        catch (Exception ex)
+        {
+            _hud?.ShowToast($"轉檔錯誤：{ex.Message}");
+        }
+        finally
+        {
+            if (Interlocked.Decrement(ref _activeMp3Jobs) <= 0)
+                _hud?.UpdateMp3Progress(false);
+        }
     }
 
     // =========================================================================

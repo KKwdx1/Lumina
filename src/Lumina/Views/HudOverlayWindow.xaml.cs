@@ -69,6 +69,14 @@ public partial class HudOverlayWindow : Window
             _ = ImmAssociateContext(hwnd, IntPtr.Zero);
     }
 
+    protected override void OnClosed(EventArgs e)
+    {
+        _autoHideTimer.Stop();
+        _toastTimer.Stop();
+        CancelAllPendingThumbnails();
+        base.OnClosed(e);
+    }
+
     [DllImport("imm32.dll")]
     private static extern IntPtr ImmAssociateContext(IntPtr hWnd, IntPtr hIMC);
 
@@ -484,7 +492,9 @@ public partial class HudOverlayWindow : Window
         }
     }
 
-    private async void RequestThumbForElement(FrameworkElement fe)
+    private void RequestThumbForElement(FrameworkElement fe) => _ = RequestThumbForElementAsync(fe);
+
+    private async Task RequestThumbForElementAsync(FrameworkElement fe)
     {
         CancelThumbForElement(fe);
 
@@ -501,6 +511,10 @@ public partial class HudOverlayWindow : Window
                 item.Thumbnail = thumb;
         }
         catch (OperationCanceledException) { }
+        catch
+        {
+            // Ignore thumbnail decode errors for corrupt or inaccessible files
+        }
         finally
         {
             if (_thumbCtsMap.TryGetValue(fe, out var current) && ReferenceEquals(current, cts))
