@@ -1,6 +1,6 @@
 # Lumina AI 協作開發實證附錄（AI Collaboration Cases）
 
-> **文件目的**：本附錄從本專案 26+ 次 AI 協作對話與 Git 歷史紀錄中，精選 3 個最具代表性的工程實證案例，完整呈現 **「人類 Prompt 意圖 → 問題現象（Bug / 瓶頸）→ AI 根因診斷 → 可驗證 Diff 修復」** 的協作閉環。所有檔案路徑、符號名稱、Commit Hash 與程式碼片段皆與本儲存庫 `git log -p` 一致。
+> **文件目的**：本附錄從本專案 26+ 次 AI 協作對話與 Git 歷史紀錄中，精選 4 個最具代表性的工程實證案例，完整呈現 **「人類 Prompt 意圖 → 問題現象（Bug / 瓶頸）→ AI 根因診斷 → 可驗證 Diff 修復」** 的協作閉環。所有檔案路徑、符號名稱、Commit Hash 與程式碼片段皆與本儲存庫 `git log -p` 一致。
 
 ---
 
@@ -11,6 +11,7 @@
 | **案例一** | `fdab8d9e` | 單元測試揭露 `double.NaN` 序列化例外與 `async void` 生命週期風險 | `38ea215`、`5778ad4` | 補齊 `AllowNamedFloatingPointLiterals` 與 40+ 項單元測試；消除縮圖非同步未捕捉例外 |
 | **案例二** | `fdab8d9e` | 1,509 行 `MainWindow` God Class 與 `HudOverlayWindow` 雙向緊耦合 | `4ede8da` | 抽離 `IHudHostActions` / `IHudStateView` 契約與 4 個控制器，`MainWindow.xaml.cs` 刪除 653 行（淨減 541 行） |
 | **案例三** | `e0d0413e` | 免安裝版缺少 `ffmpeg.exe`、唯讀目錄權限與併發重複下載 | `b3a0c8f` | 實作 `EnsureFfmpegAsync` 按需下載、`ResolveWritableFfmpegPath` 權限回退與 `SemaphoreSlim` 鎖定 |
+| **案例四** | `9e2efcb4` | 跨裝置不同 DPI 縮放與多螢幕環境下全螢幕超出螢幕範圍 | `9b7164c` | 改以 Win32 `MonitorFromWindow` + `GetMonitorInfo` + `SetWindowPos` 實體像素定位，消除 DIP 換算偏移 |
 
 ---
 
@@ -85,4 +86,55 @@
 +
 +                var dl = await FfmpegService.EnsureFfmpegAsync(
 +                    pct => _dispatcher.BeginInvoke(() => _getHud()?.UpdateMp3Progress(true, "下載 FFmpeg 中", pct)));
+```
+
+---
+
+## 案例四：跨裝置不同 DPI 縮放與多螢幕環境下全螢幕超出螢幕範圍
+
+- **人類 Prompt（`9e2efcb4`）**：「/graphify 我把專案傳給別人開 結果他全螢幕會超出螢幕範圍」
+- **問題現象**：在開發機（100% 縮放）全螢幕顯示正常，但將專案傳給其他 Windows 使用者（具備 125% / 150% DPI 縮放或混合 DPI 多螢幕環境）開啟並切換全螢幕時，視窗尺寸與位置會超出螢幕可視範圍。
+- **AI 根因診斷**：
+  1. `MainWindow.ToggleFullscreen()`（`src/Lumina/Views/MainWindow.xaml.cs`）原本透過 `System.Windows.Forms.Screen.FromHandle(hwnd)` 取得螢幕矩形，再以 `PresentationSource.CompositionTarget.TransformFromDevice` 轉為 WPF DIP；在不同 DPI 縮放與多螢幕情境下，WinForms `Screen` 座標與 WPF per-monitor DPI 轉換容易不一致。
+  2. 在切換 `WindowState = WindowState.Normal` 之後才依序指派 `Left`、`Top`、`Width`、`Height`，若原本處於最大化狀態或跨螢幕，會先回到 `RestoreBounds` 並可能在中途觸發 `WM_DPICHANGED`，導致尺寸重算錯誤。
+  3. `_isFullscreen` 過晚設為 `true`，使視窗狀態切換期間的 `WM_GETMINMAXINFO` 仍以非全螢幕邏輯處理。
+- **Diff 修復（Commit `9b7164c`）**：
+  - 於切換 `WindowChrome` 與 `WindowState` 前先透過 Win32 `MonitorFromWindow` + `GetMonitorInfo` 取得目標螢幕的實體像素範圍 `rcMonitor`，並提前設定 `_isFullscreen = true`。
+  - 直接呼叫 Win32 `SetWindowPos`（`SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOACTIVATE`）以實體像素一次定位與縮放視窗，避免 DIP 換算誤差與逐一賦值觸發的 DPI 漂移（僅於 `hwnd` 無效時回退至 `WindowBoundsHelper.ComputeFullscreenDipBounds`）。
+  - 驗證結果：`Lumina.Tests`（43 / 43）與 `Lumina.UiTests` 的 `Win32BoundsTests`、`MultiMonitorDpiTests`（14 / 14）全數通過。
+
+```diff
+// Commit 9b7164c — src/Lumina/Views/MainWindow.xaml.cs
+             var hwnd = new WindowInteropHelper(this).Handle;
+-            var screen = System.Windows.Forms.Screen.FromHandle(hwnd);
+-            var source = PresentationSource.FromVisual(this);
+-            var fromDevice = source?.CompositionTarget?.TransformFromDevice ?? Matrix.Identity;
+-
+-            var topLeft = fromDevice.Transform(new System.Windows.Point(screen.Bounds.Left, screen.Bounds.Top));
+-            var bottomRight = fromDevice.Transform(new System.Windows.Point(screen.Bounds.Right, screen.Bounds.Bottom));
++            IntPtr monitor = hwnd != IntPtr.Zero ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) : IntPtr.Zero;
++            var monitorInfo = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
++            bool hasMonitor = monitor != IntPtr.Zero && GetMonitorInfo(monitor, ref monitorInfo);
++
++            _isFullscreen = true;
+ 
+             // Detach WindowChrome so Windows allows true fullscreen covering the taskbar
+             WindowChrome.SetWindowChrome(this, null);
+             WindowState = WindowState.Normal;
+             WindowStyle = WindowStyle.None;
+             ResizeMode = ResizeMode.NoResize;
+-            Left = topLeft.X;
+-            Top = topLeft.Y;
+-            Width = bottomRight.X - topLeft.X;
+-            Height = bottomRight.Y - topLeft.Y;
++
++            if (hasMonitor)
++            {
++                // Position directly in Win32 physical pixels to avoid DPI-scaling and multi-monitor DIP drift
++                int x = monitorInfo.rcMonitor.Left;
++                int y = monitorInfo.rcMonitor.Top;
++                int w = monitorInfo.rcMonitor.Right - monitorInfo.rcMonitor.Left;
++                int h = monitorInfo.rcMonitor.Bottom - monitorInfo.rcMonitor.Top;
++                SetWindowPos(hwnd, IntPtr.Zero, x, y, w, h, SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOACTIVATE);
++            }
 ```
