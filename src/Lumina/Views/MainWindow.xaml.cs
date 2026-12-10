@@ -239,6 +239,9 @@ public partial class MainWindow : Window, IHudHostActions
     }
 
     private const uint MONITOR_DEFAULTTONEAREST = 0x00000002;
+    private const uint SWP_NOZORDER = 0x0004;
+    private const uint SWP_NOACTIVATE = 0x0010;
+    private const uint SWP_FRAMECHANGED = 0x0020;
     private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
     private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     private const int DWMWCP_DONOTROUND = 1;
@@ -255,6 +258,9 @@ public partial class MainWindow : Window, IHudHostActions
 
     [DllImport("user32.dll", CharSet = CharSet.Auto)]
     private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct POINT { public int X; public int Y; }
@@ -958,25 +964,43 @@ public partial class MainWindow : Window, IHudHostActions
                 : RestoreBounds;
 
             var hwnd = new WindowInteropHelper(this).Handle;
-            var screen = System.Windows.Forms.Screen.FromHandle(hwnd);
-            var source = PresentationSource.FromVisual(this);
-            var fromDevice = source?.CompositionTarget?.TransformFromDevice ?? Matrix.Identity;
+            IntPtr monitor = hwnd != IntPtr.Zero ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) : IntPtr.Zero;
+            var monitorInfo = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
+            bool hasMonitor = monitor != IntPtr.Zero && GetMonitorInfo(monitor, ref monitorInfo);
 
-            var topLeft = fromDevice.Transform(new System.Windows.Point(screen.Bounds.Left, screen.Bounds.Top));
-            var bottomRight = fromDevice.Transform(new System.Windows.Point(screen.Bounds.Right, screen.Bounds.Bottom));
+            _isFullscreen = true;
 
             // Detach WindowChrome so Windows allows true fullscreen covering the taskbar
             WindowChrome.SetWindowChrome(this, null);
             WindowState = WindowState.Normal;
             WindowStyle = WindowStyle.None;
             ResizeMode = ResizeMode.NoResize;
-            Left = topLeft.X;
-            Top = topLeft.Y;
-            Width = bottomRight.X - topLeft.X;
-            Height = bottomRight.Y - topLeft.Y;
+
+            if (hasMonitor)
+            {
+                // Position directly in Win32 physical pixels to avoid DPI-scaling and multi-monitor DIP drift
+                int x = monitorInfo.rcMonitor.Left;
+                int y = monitorInfo.rcMonitor.Top;
+                int w = monitorInfo.rcMonitor.Right - monitorInfo.rcMonitor.Left;
+                int h = monitorInfo.rcMonitor.Bottom - monitorInfo.rcMonitor.Top;
+                SetWindowPos(hwnd, IntPtr.Zero, x, y, w, h, SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOACTIVATE);
+            }
+            else
+            {
+                var screen = System.Windows.Forms.Screen.FromHandle(hwnd);
+                var dpi = VisualTreeHelper.GetDpi(this);
+                var bounds = WindowBoundsHelper.ComputeFullscreenDipBounds(
+                    new WindowBoundsHelper.PixelRect(screen.Bounds.Left, screen.Bounds.Top, screen.Bounds.Right, screen.Bounds.Bottom),
+                    dpi.DpiScaleX,
+                    dpi.DpiScaleY);
+                Left = bounds.Left;
+                Top = bounds.Top;
+                Width = bounds.Width;
+                Height = bounds.Height;
+            }
+
             Topmost = true;
             Topmost = false;
-            _isFullscreen = true;
         }
         else
         {
