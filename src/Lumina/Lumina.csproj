@@ -11,7 +11,7 @@
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <AssemblyName>Lumina</AssemblyName>
     <RootNamespace>Lumina</RootNamespace>
-    <Version>1.0.2</Version>
+    <Version>1.1.0</Version>
     <Authors>Lumina</Authors>
     <Product>Lumina 媒體播放器</Product>
     <ApplicationIcon>Assets\Lumina.ico</ApplicationIcon>

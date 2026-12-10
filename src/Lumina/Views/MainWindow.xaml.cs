@@ -1,12 +1,10 @@
 using System.Diagnostics;
 using System.IO;
-using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Shell;
 using System.Windows.Threading;
 using Lumina.Controllers;
 using Lumina.Models;
@@ -24,6 +22,7 @@ public partial class MainWindow : Window, IHudHostActions
     private readonly PlaybackCoordinator _playback;
     private readonly ShortcutRouter _shortcuts;
     private readonly ContextMenuBuilder _contextMenus;
+    private readonly WindowChromeController _windowChrome;
     private HudOverlayWindow? _hud;
     private HelpWindow? _helpWindow;
 
@@ -31,16 +30,11 @@ public partial class MainWindow : Window, IHudHostActions
     private readonly DispatcherTimer _animTimer = new();
     private int _animFrameIndex;
 
-    // Fullscreen state
-    private bool _isFullscreen;
-    private WindowState _preFullscreenState;
-    private Rect _preFullscreenBounds;
-
     public bool HasMedia => _navigator.CurrentItem != null;
     public MediaItem? CurrentMediaItem => _navigator.CurrentItem;
     public bool IsCropActive => CropOverlay.IsActive;
-    public bool IsFullscreen => _isFullscreen;
-    public bool ShouldKeepHudAlwaysVisible => !_isFullscreen && WindowState == WindowState.Normal;
+    public bool IsFullscreen => _windowChrome.IsFullscreen;
+    public bool ShouldKeepHudAlwaysVisible => _windowChrome.ShouldKeepHudAlwaysVisible;
 
     public MainWindow(AppSettings settings, string? initialPath)
     {
@@ -59,20 +53,22 @@ public partial class MainWindow : Window, IHudHostActions
             () => HasMedia && CurrentMediaItem?.IsVideo != true && !IsCropActive,
             Dispatcher);
 
+        _windowChrome = new WindowChromeController(this, () => _hud, () => _hud, RootContainer);
+
         _playback = new PlaybackCoordinator(
             new MpvPlayer(),
             _settings,
             () => _hud,
             () => CurrentMediaItem,
             () => VideoPanel.Handle,
-            DisableWindowIme,
+            WindowChromeController.DisableWindowIme,
             Dispatcher,
             OnMpvFileLoaded,
             OnMpvEndOfFile);
 
         _shortcuts = new ShortcutRouter(
             this,
-            () => _isFullscreen,
+            () => _windowChrome.IsFullscreen,
             () => _photoViewport.CurrentImage != null,
             () => CropOverlay.ConfirmDefault(),
             EndPhotoCrop,
@@ -90,7 +86,7 @@ public partial class MainWindow : Window, IHudHostActions
             RevealInExplorer,
             CopyCurrentImageToClipboard);
 
-        ApplySavedWindowBounds();
+        _windowChrome.ApplySavedWindowBounds(_settings);
 
         _navigator.CurrentItemChanged += OnCurrentItemChanged;
         _navigator.PlaylistUpdated += OnPlaylistUpdated;
@@ -110,11 +106,11 @@ public partial class MainWindow : Window, IHudHostActions
             }
         };
 
-        LocationChanged += (_, _) => SyncHudBounds();
-        RootContainer.SizeChanged += (_, _) => SyncHudBounds();
+        LocationChanged += (_, _) => _windowChrome.SyncHudBounds();
+        RootContainer.SizeChanged += (_, _) => _windowChrome.SyncHudBounds();
         SizeChanged += (_, _) =>
         {
-            SyncHudBounds();
+            _windowChrome.SyncHudBounds();
             _ = Dispatcher.BeginInvoke(() =>
             {
                 _hud?.NotifyViewportPadding();
@@ -127,7 +123,7 @@ public partial class MainWindow : Window, IHudHostActions
             SyncCropImageBounds();
         };
         PhotoImage.SizeChanged += (_, _) => SyncCropImageBounds();
-        StateChanged += OnWindowStateChanged;
+        StateChanged += (_, _) => _windowChrome.OnWindowStateChanged();
         PreviewKeyDown += (_, e) => HandleSharedKeyDown(e);
         ComponentDispatcher.ThreadPreprocessMessage += OnThreadPreprocessMessage;
 
@@ -143,190 +139,10 @@ public partial class MainWindow : Window, IHudHostActions
         Closing += OnWindowClosing;
     }
 
-    private void ApplySavedWindowBounds()
-    {
-        var dpi = VisualTreeHelper.GetDpi(this);
-        Rect workAreaDip = SystemParameters.WorkArea;
-        bool hasSavedPos = !double.IsNaN(_settings.WindowLeft) && !double.IsNaN(_settings.WindowTop);
-        bool onValidMonitor = false;
-
-        if (hasSavedPos)
-        {
-            var pt = new POINT
-            {
-                X = (int)Math.Round(_settings.WindowLeft * dpi.DpiScaleX),
-                Y = (int)Math.Round(_settings.WindowTop * dpi.DpiScaleY)
-            };
-            IntPtr monitor = MonitorFromPoint(pt, MONITOR_DEFAULTTONULL);
-            if (monitor != IntPtr.Zero)
-            {
-                var info = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
-                if (GetMonitorInfo(monitor, ref info))
-                {
-                    workAreaDip = WindowBoundsHelper.ComputeFullscreenDipBounds(
-                        new WindowBoundsHelper.PixelRect(info.rcWork.Left, info.rcWork.Top, info.rcWork.Right, info.rcWork.Bottom),
-                        dpi.DpiScaleX,
-                        dpi.DpiScaleY);
-                    onValidMonitor = true;
-                }
-            }
-        }
-
-        double reqLeft = onValidMonitor ? _settings.WindowLeft : double.NaN;
-        double reqTop = onValidMonitor ? _settings.WindowTop : double.NaN;
-        var clamped = WindowBoundsHelper.ClampWindowBoundsToWorkArea(
-            new Rect(reqLeft, reqTop, _settings.WindowWidth, _settings.WindowHeight),
-            workAreaDip,
-            MinWidth,
-            MinHeight);
-
-        Width = clamped.Width;
-        Height = clamped.Height;
-        if (onValidMonitor)
-        {
-            WindowStartupLocation = WindowStartupLocation.Manual;
-            Left = clamped.Left;
-            Top = clamped.Top;
-        }
-        else
-        {
-            WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        }
-
-        if (_settings.IsMaximized)
-        {
-            WindowState = WindowState.Maximized;
-        }
-    }
-
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
-        if (PresentationSource.FromVisual(this) is HwndSource source)
-        {
-            source.AddHook(WndProc);
-        }
-        ApplyDwmWindowStyle();
-        DisableWindowIme(new WindowInteropHelper(this).Handle);
-    }
-
-    public static void DisableWindowIme(IntPtr hwnd)
-    {
-        if (hwnd == IntPtr.Zero) return;
-        try { _ = ImmAssociateContext(hwnd, IntPtr.Zero); } catch { }
-    }
-
-    private void ApplyDwmWindowStyle()
-    {
-        try
-        {
-            var hwnd = new WindowInteropHelper(this).Handle;
-            if (hwnd == IntPtr.Zero) return;
-
-            int darkMode = 1;
-            _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref darkMode, sizeof(int));
-
-            int cornerPref = (_isFullscreen || WindowState == WindowState.Maximized)
-                ? DWMWCP_DONOTROUND
-                : DWMWCP_ROUND;
-            _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref cornerPref, sizeof(int));
-        }
-        catch { }
-    }
-
-    private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
-    {
-        const int WM_GETMINMAXINFO = 0x0024;
-        if (msg == WM_GETMINMAXINFO && !_isFullscreen)
-        {
-            var mmi = Marshal.PtrToStructure<MINMAXINFO>(lParam);
-            IntPtr monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-            if (monitor != IntPtr.Zero)
-            {
-                var info = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
-                if (GetMonitorInfo(monitor, ref info))
-                {
-                    var rcWork = new WindowBoundsHelper.PixelRect(
-                        info.rcWork.Left, info.rcWork.Top, info.rcWork.Right, info.rcWork.Bottom);
-                    var rcMonitor = new WindowBoundsHelper.PixelRect(
-                        info.rcMonitor.Left, info.rcMonitor.Top, info.rcMonitor.Right, info.rcMonitor.Bottom);
-                    var dpi = VisualTreeHelper.GetDpi(this);
-                    var calc = WindowBoundsHelper.ComputeMinMaxInfo(
-                        rcWork,
-                        rcMonitor,
-                        MinWidth,
-                        MinHeight,
-                        dpi.DpiScaleX,
-                        dpi.DpiScaleY,
-                        mmi.ptMinTrackSize.X,
-                        mmi.ptMinTrackSize.Y);
-
-                    mmi.ptMaxPosition.X = calc.MaxPositionX;
-                    mmi.ptMaxPosition.Y = calc.MaxPositionY;
-                    mmi.ptMaxSize.X = calc.MaxSizeX;
-                    mmi.ptMaxSize.Y = calc.MaxSizeY;
-                    mmi.ptMinTrackSize.X = calc.MinTrackSizeX;
-                    mmi.ptMinTrackSize.Y = calc.MinTrackSizeY;
-
-                    Marshal.StructureToPtr(mmi, lParam, true);
-                    handled = true;
-                }
-            }
-        }
-        return IntPtr.Zero;
-    }
-
-    private const uint MONITOR_DEFAULTTONULL = 0x00000000;
-    private const uint MONITOR_DEFAULTTONEAREST = 0x00000002;
-    private const uint SWP_NOZORDER = 0x0004;
-    private const uint SWP_NOACTIVATE = 0x0010;
-    private const uint SWP_FRAMECHANGED = 0x0020;
-    private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
-    private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
-    private const int DWMWCP_DONOTROUND = 1;
-    private const int DWMWCP_ROUND = 2;
-
-    [DllImport("imm32.dll")]
-    private static extern IntPtr ImmAssociateContext(IntPtr hWnd, IntPtr hIMC);
-
-    [DllImport("dwmapi.dll", PreserveSig = true)]
-    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
-
-    [DllImport("user32.dll")]
-    private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
-
-    [DllImport("user32.dll")]
-    private static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
-
-    [DllImport("user32.dll", CharSet = CharSet.Auto)]
-    private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct POINT { public int X; public int Y; }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct MINMAXINFO
-    {
-        public POINT ptReserved;
-        public POINT ptMaxSize;
-        public POINT ptMaxPosition;
-        public POINT ptMinTrackSize;
-        public POINT ptMaxTrackSize;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct RECT { public int Left, Top, Right, Bottom; }
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
-    private struct MONITORINFO
-    {
-        public int cbSize;
-        public RECT rcMonitor;
-        public RECT rcWork;
-        public uint dwFlags;
+        _windowChrome.OnSourceInitialized();
     }
 
     private void InitializeHudOverlay()
@@ -345,73 +161,9 @@ public partial class MainWindow : Window, IHudHostActions
         _hud.UpdateEndActionUi(_settings.VideoEndAction);
         _hud.SetFilmstripVisible(_settings.ShowFilmstrip);
         _hud.SetMode(false, false, false);
-        _hud.UpdateMaxIcon(WindowState == WindowState.Maximized || _isFullscreen);
+        _hud.UpdateMaxIcon(_windowChrome.IsMaximizedOrFullscreen);
         _hud.Show();
-        SyncHudBounds();
-    }
-
-    private void SyncHudBounds()
-    {
-        if (_hud is null || !IsLoaded) return;
-
-        if (WindowState == WindowState.Minimized)
-        {
-            _hud.Hide();
-            return;
-        }
-
-        if (!_hud.IsVisible)
-            _hud.Show();
-
-        var source = PresentationSource.FromVisual(this);
-        if (source?.CompositionTarget is null) return;
-
-        try
-        {
-            var topLeftPx = RootContainer.PointToScreen(new System.Windows.Point(0, 0));
-            var bottomRightPx = RootContainer.PointToScreen(new System.Windows.Point(RootContainer.ActualWidth, RootContainer.ActualHeight));
-
-            var hudHwnd = new WindowInteropHelper(_hud).Handle;
-            if (hudHwnd != IntPtr.Zero)
-            {
-                var dpi = VisualTreeHelper.GetDpi(this);
-                double insetDip = ShouldKeepHudAlwaysVisible ? 6.0 : 0.0;
-                int insetX = (int)Math.Round(insetDip * dpi.DpiScaleX);
-                int insetY = (int)Math.Round(insetDip * dpi.DpiScaleY);
-
-                int x = (int)Math.Round(topLeftPx.X) + insetX;
-                int y = (int)Math.Round(topLeftPx.Y) + insetY;
-                int w = Math.Max(0, (int)Math.Round(bottomRightPx.X - topLeftPx.X) - insetX * 2);
-                int h = Math.Max(0, (int)Math.Round(bottomRightPx.Y - topLeftPx.Y) - insetY * 2);
-
-                SetWindowPos(hudHwnd, IntPtr.Zero, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
-                return;
-            }
-
-            var fromDevice = source.CompositionTarget.TransformFromDevice;
-            var topLeftDip = fromDevice.Transform(topLeftPx);
-
-            // In Normal windowed mode, inset HUD by 6px so WindowChrome's 6px resize border stays 100% unobstructed
-            double inset = ShouldKeepHudAlwaysVisible ? 6.0 : 0.0;
-            _hud.Left = topLeftDip.X + inset;
-            _hud.Top = topLeftDip.Y + inset;
-            _hud.Width = Math.Max(0, RootContainer.ActualWidth - inset * 2);
-            _hud.Height = Math.Max(0, RootContainer.ActualHeight - inset * 2);
-        }
-        catch { }
-    }
-
-    private void OnWindowStateChanged(object? sender, EventArgs e)
-    {
-        ApplyDwmWindowStyle();
-        _hud?.UpdateMaxIcon(WindowState == WindowState.Maximized || _isFullscreen);
-        _hud?.OnHostWindowModeChanged();
-
-        Dispatcher.BeginInvoke(() =>
-        {
-            SyncHudBounds();
-            _hud?.NotifyViewportPadding();
-        }, DispatcherPriority.Loaded);
+        _windowChrome.SyncHudBounds();
     }
 
     private void OnWindowClosing(object? sender, System.ComponentModel.CancelEventArgs e)
@@ -424,21 +176,11 @@ public partial class MainWindow : Window, IHudHostActions
             _loadCts = null;
         }
 
-        if (!_isFullscreen)
-        {
-            _settings.IsMaximized = WindowState == WindowState.Maximized;
-            var rect = WindowState == WindowState.Normal ? new Rect(Left, Top, Width, Height) : RestoreBounds;
-            if (rect.Width >= 400 && rect.Height >= 300)
-            {
-                _settings.WindowLeft = rect.Left;
-                _settings.WindowTop = rect.Top;
-                _settings.WindowWidth = rect.Width;
-                _settings.WindowHeight = rect.Height;
-            }
-        }
+        _windowChrome.SaveBoundsTo(_settings);
         SettingsService.Save(_settings);
 
         ComponentDispatcher.ThreadPreprocessMessage -= OnThreadPreprocessMessage;
+        _imageLoader.ClearCache();
         _navigator.Dispose();
         _playback.Dispose();
         _helpWindow?.Close();
@@ -472,7 +214,12 @@ public partial class MainWindow : Window, IHudHostActions
         if (string.IsNullOrWhiteSpace(path)) return;
         EndPhotoCrop();
 
+        string? prevFolder = _navigator.CurrentFolder;
         bool loaded = _navigator.LoadFromPath(path, _settings.SortMode);
+        if (loaded && !string.Equals(prevFolder, _navigator.CurrentFolder, StringComparison.OrdinalIgnoreCase))
+        {
+            _imageLoader.ClearCache();
+        }
         if (!loaded)
         {
             _hud?.ShowToast("此路徑中找不到支援的相片或影片");
@@ -488,7 +235,7 @@ public partial class MainWindow : Window, IHudHostActions
         Topmost = true;
         Topmost = false;
         Focus();
-        SyncHudBounds();
+        _windowChrome.SyncHudBounds();
     }
 
     public void PromptOpenFile()
@@ -1003,99 +750,13 @@ public partial class MainWindow : Window, IHudHostActions
         dlg.ShowDialog();
     }
 
-    public void MinimizeWindow() => WindowState = WindowState.Minimized;
+    public void MinimizeWindow() => _windowChrome.Minimize();
 
-    public void ToggleMaximize()
-    {
-        if (_isFullscreen)
-        {
-            ToggleFullscreen();
-            return;
-        }
-        WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
-    }
+    public void ToggleMaximize() => _windowChrome.ToggleMaximize();
 
-    public void ToggleFullscreen()
-    {
-        if (!_isFullscreen)
-        {
-            _preFullscreenState = WindowState;
-            _preFullscreenBounds = WindowState == WindowState.Normal
-                ? new Rect(Left, Top, Width, Height)
-                : RestoreBounds;
+    public void ToggleFullscreen() => _windowChrome.ToggleFullscreen();
 
-            var hwnd = new WindowInteropHelper(this).Handle;
-            IntPtr monitor = hwnd != IntPtr.Zero ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) : IntPtr.Zero;
-            var monitorInfo = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
-            bool hasMonitor = monitor != IntPtr.Zero && GetMonitorInfo(monitor, ref monitorInfo);
-
-            _isFullscreen = true;
-
-            // Detach WindowChrome so Windows allows true fullscreen covering the taskbar
-            WindowChrome.SetWindowChrome(this, null);
-            WindowState = WindowState.Normal;
-            WindowStyle = WindowStyle.None;
-            ResizeMode = ResizeMode.NoResize;
-
-            if (hasMonitor)
-            {
-                // Position directly in Win32 physical pixels to avoid DPI-scaling and multi-monitor DIP drift
-                int x = monitorInfo.rcMonitor.Left;
-                int y = monitorInfo.rcMonitor.Top;
-                int w = monitorInfo.rcMonitor.Right - monitorInfo.rcMonitor.Left;
-                int h = monitorInfo.rcMonitor.Bottom - monitorInfo.rcMonitor.Top;
-                SetWindowPos(hwnd, IntPtr.Zero, x, y, w, h, SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOACTIVATE);
-            }
-            else
-            {
-                var screen = System.Windows.Forms.Screen.FromHandle(hwnd);
-                var dpi = VisualTreeHelper.GetDpi(this);
-                var bounds = WindowBoundsHelper.ComputeFullscreenDipBounds(
-                    new WindowBoundsHelper.PixelRect(screen.Bounds.Left, screen.Bounds.Top, screen.Bounds.Right, screen.Bounds.Bottom),
-                    dpi.DpiScaleX,
-                    dpi.DpiScaleY);
-                Left = bounds.Left;
-                Top = bounds.Top;
-                Width = bounds.Width;
-                Height = bounds.Height;
-            }
-
-            Topmost = true;
-            Topmost = false;
-        }
-        else
-        {
-            _isFullscreen = false;
-            WindowStyle = WindowStyle.None;
-            WindowChrome.SetWindowChrome(this, new WindowChrome
-            {
-                CaptionHeight = 0,
-                CornerRadius = new CornerRadius(0),
-                GlassFrameThickness = new Thickness(0),
-                ResizeBorderThickness = new Thickness(6)
-            });
-            ResizeMode = ResizeMode.CanResize;
-            Left = _preFullscreenBounds.Left;
-            Top = _preFullscreenBounds.Top;
-            Width = _preFullscreenBounds.Width;
-            Height = _preFullscreenBounds.Height;
-            WindowState = _preFullscreenState;
-        }
-        ApplyDwmWindowStyle();
-        _hud?.UpdateMaxIcon(_isFullscreen || WindowState == WindowState.Maximized);
-        _hud?.OnHostWindowModeChanged();
-        Dispatcher.BeginInvoke(() =>
-        {
-            SyncHudBounds();
-            _hud?.NotifyViewportPadding();
-        }, DispatcherPriority.Loaded);
-    }
-
-    public void BeginWindowDrag()
-    {
-        if (_isFullscreen) return;
-        try { DragMove(); } catch { }
-    }
+    public void BeginWindowDrag() => _windowChrome.BeginDrag();
 
     private void WelcomeOpenBtn_Click(object sender, RoutedEventArgs e) => PromptOpenFile();
     private void WelcomeSettingsBtn_Click(object sender, RoutedEventArgs e) => OpenSettings();

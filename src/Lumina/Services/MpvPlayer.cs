@@ -319,14 +319,6 @@ public sealed class MpvPlayer : IDisposable
         return !string.IsNullOrEmpty(w) && !string.IsNullOrEmpty(h) ? $"{w} × {h}" : null;
     }
 
-    public (int Width, int Height) GetVideoPixelSize()
-    {
-        if (!IsInitialized) return (0, 0);
-        int.TryParse(GetProperty("width"), out int w);
-        int.TryParse(GetProperty("height"), out int h);
-        return (w, h);
-    }
-
     private void SetProperty(string name, string value)
     {
         lock (_lock)
