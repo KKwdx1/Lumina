@@ -13,25 +13,24 @@ public static class SettingsService
         NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals
     };
 
-    private static string ResolveSettingsPath()
+    internal static string ResolveSettingsPath(string? preferredDir = null, string? fallbackDir = null)
     {
-        // Portable first: next to Lumina.exe
-        var exeDir = AppContext.BaseDirectory;
+        // Portable first: next to Lumina.exe (only when writable)
+        var exeDir = preferredDir ?? AppContext.BaseDirectory;
         var portablePath = Path.Combine(exeDir, "lumina.settings.json");
         try
         {
-            if (File.Exists(portablePath))
-                return portablePath;
+            if (File.Exists(portablePath) && File.GetAttributes(portablePath).HasFlag(FileAttributes.ReadOnly))
+                throw new UnauthorizedAccessException("Portable settings file is read-only.");
 
-            // Test writability of app directory for true portable mode
-            var probe = Path.Combine(exeDir, ".write_test");
+            var probe = Path.Combine(exeDir, $".write_test_{Guid.NewGuid():N}");
             File.WriteAllText(probe, "");
             File.Delete(probe);
             return portablePath;
         }
         catch
         {
-            var appDataDir = Path.Combine(
+            var appDataDir = fallbackDir ?? Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "Lumina");
             Directory.CreateDirectory(appDataDir);
@@ -39,7 +38,19 @@ public static class SettingsService
         }
     }
 
-    public static AppSettings Load() => LoadFromPath(ResolveSettingsPath());
+    public static AppSettings Load()
+    {
+        var resolved = ResolveSettingsPath();
+        if (File.Exists(resolved))
+            return LoadFromPath(resolved);
+
+        // If portable folder is read-only but contains a seed settings file, load from it initially
+        var portableSeed = Path.Combine(AppContext.BaseDirectory, "lumina.settings.json");
+        if (!string.Equals(resolved, portableSeed, StringComparison.OrdinalIgnoreCase) && File.Exists(portableSeed))
+            return LoadFromPath(portableSeed);
+
+        return new AppSettings();
+    }
 
     internal static AppSettings LoadFromPath(string path)
     {

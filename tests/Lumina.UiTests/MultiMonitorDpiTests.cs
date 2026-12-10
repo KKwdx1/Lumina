@@ -94,4 +94,33 @@ public sealed class MultiMonitorDpiTests
         Assert.Equal((int)Math.Ceiling(520 * scale), calc.MinTrackSizeX);
         Assert.Equal((int)Math.Ceiling(360 * scale), calc.MinTrackSizeY);
     }
+
+    [Fact]
+    public void ClampWindowBoundsToWorkArea_ClampsDefaultHeightOnScaledLaptopWorkArea()
+    {
+        // 1920x1080 at 150% DPI => ~1280x680 DIP work area
+        var workArea = new System.Windows.Rect(0, 0, 1280, 680);
+        var requested = new System.Windows.Rect(double.NaN, double.NaN, 1280, 780);
+
+        var clamped = WindowBoundsHelper.ClampWindowBoundsToWorkArea(requested, workArea, 520, 360);
+
+        Assert.Equal(0, clamped.Left);
+        Assert.Equal(0, clamped.Top);
+        Assert.Equal(1280, clamped.Width);
+        Assert.Equal(680, clamped.Height);
+    }
+
+    [Fact]
+    public void ClampWindowBoundsToWorkArea_ClampsPositionInsideNegativeSecondaryMonitor()
+    {
+        var workArea = new System.Windows.Rect(-1920, 0, 1920, 1040);
+        var requested = new System.Windows.Rect(-2100, 900, 1000, 600);
+
+        var clamped = WindowBoundsHelper.ClampWindowBoundsToWorkArea(requested, workArea, 520, 360);
+
+        Assert.Equal(-1920, clamped.Left);
+        Assert.Equal(440, clamped.Top);
+        Assert.Equal(1000, clamped.Width);
+        Assert.Equal(600, clamped.Height);
+    }
 }

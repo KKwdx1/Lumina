@@ -55,4 +55,26 @@ public class SettingsServiceTests : IDisposable
         Assert.Equal(defaults.Volume, loaded.Volume);
         Assert.Equal(defaults.Mp3BitrateKbps, loaded.Mp3BitrateKbps);
     }
+
+    [Fact]
+    public void ResolveSettingsPath_FallsBackWhenExistingPortableFileIsReadOnly()
+    {
+        var preferredDir = Path.Combine(_tempDir, "readonly_app");
+        var fallbackDir = Path.Combine(_tempDir, "appdata");
+        Directory.CreateDirectory(preferredDir);
+
+        var portableFile = Path.Combine(preferredDir, "lumina.settings.json");
+        File.WriteAllText(portableFile, "{}");
+        File.SetAttributes(portableFile, FileAttributes.ReadOnly);
+
+        try
+        {
+            var resolved = SettingsService.ResolveSettingsPath(preferredDir, fallbackDir);
+            Assert.Equal(Path.Combine(fallbackDir, "lumina.settings.json"), resolved);
+        }
+        finally
+        {
+            File.SetAttributes(portableFile, FileAttributes.Normal);
+        }
+    }
 }

@@ -145,16 +145,54 @@ public partial class MainWindow : Window, IHudHostActions
 
     private void ApplySavedWindowBounds()
     {
-        Width = Math.Clamp(_settings.WindowWidth, 520, SystemParameters.VirtualScreenWidth);
-        Height = Math.Clamp(_settings.WindowHeight, 360, SystemParameters.VirtualScreenHeight);
-        if (!double.IsNaN(_settings.WindowLeft) && !double.IsNaN(_settings.WindowTop))
+        var dpi = VisualTreeHelper.GetDpi(this);
+        Rect workAreaDip = SystemParameters.WorkArea;
+        bool hasSavedPos = !double.IsNaN(_settings.WindowLeft) && !double.IsNaN(_settings.WindowTop);
+        bool onValidMonitor = false;
+
+        if (hasSavedPos)
+        {
+            var pt = new POINT
+            {
+                X = (int)Math.Round(_settings.WindowLeft * dpi.DpiScaleX),
+                Y = (int)Math.Round(_settings.WindowTop * dpi.DpiScaleY)
+            };
+            IntPtr monitor = MonitorFromPoint(pt, MONITOR_DEFAULTTONULL);
+            if (monitor != IntPtr.Zero)
+            {
+                var info = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
+                if (GetMonitorInfo(monitor, ref info))
+                {
+                    workAreaDip = WindowBoundsHelper.ComputeFullscreenDipBounds(
+                        new WindowBoundsHelper.PixelRect(info.rcWork.Left, info.rcWork.Top, info.rcWork.Right, info.rcWork.Bottom),
+                        dpi.DpiScaleX,
+                        dpi.DpiScaleY);
+                    onValidMonitor = true;
+                }
+            }
+        }
+
+        double reqLeft = onValidMonitor ? _settings.WindowLeft : double.NaN;
+        double reqTop = onValidMonitor ? _settings.WindowTop : double.NaN;
+        var clamped = WindowBoundsHelper.ClampWindowBoundsToWorkArea(
+            new Rect(reqLeft, reqTop, _settings.WindowWidth, _settings.WindowHeight),
+            workAreaDip,
+            MinWidth,
+            MinHeight);
+
+        Width = clamped.Width;
+        Height = clamped.Height;
+        if (onValidMonitor)
         {
             WindowStartupLocation = WindowStartupLocation.Manual;
-            Left = Math.Clamp(_settings.WindowLeft, SystemParameters.VirtualScreenLeft,
-                SystemParameters.VirtualScreenLeft + SystemParameters.VirtualScreenWidth - 200);
-            Top = Math.Clamp(_settings.WindowTop, SystemParameters.VirtualScreenTop,
-                SystemParameters.VirtualScreenTop + SystemParameters.VirtualScreenHeight - 150);
+            Left = clamped.Left;
+            Top = clamped.Top;
         }
+        else
+        {
+            WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        }
+
         if (_settings.IsMaximized)
         {
             WindowState = WindowState.Maximized;
@@ -238,6 +276,7 @@ public partial class MainWindow : Window, IHudHostActions
         return IntPtr.Zero;
     }
 
+    private const uint MONITOR_DEFAULTTONULL = 0x00000000;
     private const uint MONITOR_DEFAULTTONEAREST = 0x00000002;
     private const uint SWP_NOZORDER = 0x0004;
     private const uint SWP_NOACTIVATE = 0x0010;
@@ -255,6 +294,9 @@ public partial class MainWindow : Window, IHudHostActions
 
     [DllImport("user32.dll")]
     private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
 
     [DllImport("user32.dll", CharSet = CharSet.Auto)]
     private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
@@ -327,6 +369,25 @@ public partial class MainWindow : Window, IHudHostActions
         try
         {
             var topLeftPx = RootContainer.PointToScreen(new System.Windows.Point(0, 0));
+            var bottomRightPx = RootContainer.PointToScreen(new System.Windows.Point(RootContainer.ActualWidth, RootContainer.ActualHeight));
+
+            var hudHwnd = new WindowInteropHelper(_hud).Handle;
+            if (hudHwnd != IntPtr.Zero)
+            {
+                var dpi = VisualTreeHelper.GetDpi(this);
+                double insetDip = ShouldKeepHudAlwaysVisible ? 6.0 : 0.0;
+                int insetX = (int)Math.Round(insetDip * dpi.DpiScaleX);
+                int insetY = (int)Math.Round(insetDip * dpi.DpiScaleY);
+
+                int x = (int)Math.Round(topLeftPx.X) + insetX;
+                int y = (int)Math.Round(topLeftPx.Y) + insetY;
+                int w = Math.Max(0, (int)Math.Round(bottomRightPx.X - topLeftPx.X) - insetX * 2);
+                int h = Math.Max(0, (int)Math.Round(bottomRightPx.Y - topLeftPx.Y) - insetY * 2);
+
+                SetWindowPos(hudHwnd, IntPtr.Zero, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+                return;
+            }
+
             var fromDevice = source.CompositionTarget.TransformFromDevice;
             var topLeftDip = fromDevice.Transform(topLeftPx);
 

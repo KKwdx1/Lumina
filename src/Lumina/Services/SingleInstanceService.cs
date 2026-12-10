@@ -7,7 +7,7 @@ namespace Lumina.Services;
 public sealed class SingleInstanceService : IDisposable
 {
     private const string PipeName = "Lumina_MediaPlayer_SingleInstance_v1";
-    private const string MutexName = "Global\\Lumina_MediaPlayer_Primary_v1";
+    private const string MutexName = "Local\\Lumina_MediaPlayer_Primary_v1";
 
     private Mutex? _mutex;
     private CancellationTokenSource? _cts;

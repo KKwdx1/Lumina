@@ -135,7 +135,7 @@ public sealed class MpvPlayer : IDisposable
 
             mpv_set_option_string(_handle, "wid", windowHandle.ToInt64().ToString(CultureInfo.InvariantCulture));
             mpv_set_option_string(_handle, "vo", "gpu");
-            mpv_set_option_string(_handle, "gpu-api", "d3d11");
+            mpv_set_option_string(_handle, "gpu-api", "auto");
             mpv_set_option_string(_handle, "hwdec", hardwareDecoding ? "auto-safe" : "no");
             mpv_set_option_string(_handle, "sub-auto", "fuzzy");
             mpv_set_option_string(_handle, "keep-open", "yes");

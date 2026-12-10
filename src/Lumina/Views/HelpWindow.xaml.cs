@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Interop;
+using Lumina.Services;
 
 namespace Lumina.Views;
 
@@ -31,6 +32,12 @@ public partial class HelpWindow : Window
             {
                 int dark = 1;
                 _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
+
+                var refHwnd = Owner != null ? new WindowInteropHelper(Owner).Handle : IntPtr.Zero;
+                if (WindowBoundsHelper.TryGetMonitorWorkAreaDip(refHwnd != IntPtr.Zero ? refHwnd : hwnd, this, out var workArea))
+                {
+                    MaxHeight = Math.Max(MinHeight, workArea.Height - 16);
+                }
             }
         }
         catch { }
