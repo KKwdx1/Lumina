@@ -1,6 +1,6 @@
 # Lumina AI 協作開發實證附錄（AI Collaboration Cases）
 
-> **文件目的**：本附錄從本專案 26+ 次 AI 協作對話與 Git 歷史紀錄中，精選 4 個最具代表性的工程實證案例，完整呈現 **「人類 Prompt 意圖 → 問題現象（Bug / 瓶頸）→ AI 根因診斷 → 可驗證 Diff 修復」** 的協作閉環。所有檔案路徑、符號名稱、Commit Hash 與程式碼片段皆與本儲存庫 `git log -p` 一致。
+> **文件目的**：本附錄從本專案 26+ 次 AI 協作對話與 Git 歷史紀錄中，精選 5 個最具代表性的工程實證案例，完整呈現 **「人類 Prompt 意圖 → 問題現象（Bug / 瓶頸）→ AI 根因診斷 → 可驗證 Diff 修復」** 的協作閉環。所有檔案路徑、符號名稱、Commit Hash 與程式碼片段皆與本儲存庫 `git log -p` 一致。
 
 ---
 
@@ -12,6 +12,7 @@
 | **案例二** | `fdab8d9e` | 1,509 行 `MainWindow` God Class 與 `HudOverlayWindow` 雙向緊耦合 | `4ede8da` | 抽離 `IHudHostActions` / `IHudStateView` 契約與 4 個控制器，`MainWindow.xaml.cs` 刪除 653 行（淨減 541 行） |
 | **案例三** | `e0d0413e` | 免安裝版缺少 `ffmpeg.exe`、唯讀目錄權限與併發重複下載 | `b3a0c8f` | 實作 `EnsureFfmpegAsync` 按需下載、`ResolveWritableFfmpegPath` 權限回退與 `SemaphoreSlim` 鎖定 |
 | **案例四** | `9e2efcb4` | 跨裝置不同 DPI 縮放與多螢幕環境下全螢幕超出螢幕範圍 | `9b7164c` | 改以 Win32 `MonitorFromWindow` + `GetMonitorInfo` + `SetWindowPos` 實體像素定位，消除 DIP 換算偏移 |
+| **案例五** | `9e2efcb4` | 跨裝置潛在相容性總體檢（混合 DPI HUD、小螢幕工作區、GPU 後端與唯讀設定檔） | `b12bdb9` | 改用實體像素同步 HUD、動態依螢幕 `WorkArea` 限幅、`gpu-api=auto`、Local Mutex 與唯讀目錄回退 |
 
 ---
 
@@ -138,3 +139,22 @@
 +                SetWindowPos(hwnd, IntPtr.Zero, x, y, w, h, SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOACTIVATE);
 +            }
 ```
+
+---
+
+## 案例五：跨裝置潛在相容性總體檢（混合 DPI HUD、小螢幕工作區、GPU 後端與唯讀權限）
+
+- **人類 Prompt（`9e2efcb4`）**：「自我審查有無其他 換了電腦就會出bug的程式」→「訂定修正計劃」→「做法 A」（維持 `--no-self-contained` 利用 .NET 內建執行期下載提示）
+- **問題現象與 AI 根因診斷**：針對全專案進行跨機相容性盤點後，識別出 6 項在他人電腦容易觸發的問題：
+  1. `MainWindow.SyncHudBounds()`（`src/Lumina/Views/MainWindow.xaml.cs`）仍以 `TransformFromDevice` 逐一設定 `_hud.Left / Top / Width / Height`，在混合 DPI 多螢幕環境易錯位。
+  2. `MainWindow.ApplySavedWindowBounds()` 只依 `VirtualScreen` 限幅，150% 縮放的 1080p 小筆電首次開啟預設 `Height="780"` 會超出工作區；拔除副螢幕時舊座標亦可能落於死區。
+  3. `SettingsWindow` 與 `HelpWindow` XAML 綁定 `SystemParameters.WorkArea.Height`，於較小副螢幕開啟時仍只參考主螢幕高度。
+  4. `MpvPlayer.cs` 硬編碼 `gpu-api=d3d11`，於老舊顯卡、遠端桌面（RDP）或虛擬機可能直接初始化失敗。
+  5. `SingleInstanceService` 使用 `Global\` Mutex，跨 Windows 使用者切換或 RDP 工作階段會互相搶鎖。
+  6. `SettingsService.ResolveSettingsPath()` 在 `lumina.settings.json` 已存在時未檢查是否唯讀，搬至 `Program Files` 等唯讀目錄會靜默存檔失敗。
+- **Diff 修復（Commit `b12bdb9`）**：
+  - `WindowBoundsHelper.cs` 新增 `ClampWindowBoundsToWorkArea` 與 `TryGetMonitorWorkAreaDip`，並套用至 `MainWindow.ApplySavedWindowBounds()`、`SettingsWindow.OnSourceInitialized()` 與 `HelpWindow.OnSourceInitialized()`。
+  - `MainWindow.SyncHudBounds()` 改以 Win32 `SetWindowPos` 實體像素同步 `_hud` 位置與尺寸。
+  - `MpvPlayer.cs` 將 `gpu-api` 改為 `"auto"`；`SingleInstanceService.cs` 改為 `Local\Lumina_MediaPlayer_Primary_v1`。
+  - `SettingsService.ResolveSettingsPath()` 偵測唯讀檔案與目錄可寫性並回退至 `%LocalAppData%\Lumina\lumina.settings.json`。
+  - 驗證結果：`Lumina.Tests`（44 / 44）與 `Lumina.UiTests` 的 `Win32BoundsTests`、`MultiMonitorDpiTests`（16 / 16）全數通過。
