@@ -288,6 +288,7 @@ public partial class MainWindow : Window, IHudHostActions
 
     private void OnCurrentItemChanged(MediaItem? item)
     {
+        _imageLoader.CancelPreloads();
         var oldCts = _loadCts;
         _loadCts = new CancellationTokenSource();
         if (oldCts is not null)

@@ -18,6 +18,7 @@ public partial class FilmstripBar : System.Windows.Controls.UserControl
     private IContextMenuActions? _menus;
     private bool _suppressSelectionEvent;
     private readonly Dictionary<FrameworkElement, CancellationTokenSource> _thumbCtsMap = new();
+    private readonly ThumbnailLruTracker _thumbnailLru = new();
 
     public CornerRadius BarCornerRadius
     {
@@ -38,6 +39,8 @@ public partial class FilmstripBar : System.Windows.Controls.UserControl
 
     public void BindPlaylist(IEnumerable items)
     {
+        CancelAllPendingThumbnails();
+        _thumbnailLru.Clear();
         FilmstripList.ItemsSource = items;
     }
 
@@ -88,7 +91,12 @@ public partial class FilmstripBar : System.Windows.Controls.UserControl
         CancelThumbForElement(fe);
 
         if (Visibility != Visibility.Visible) return;
-        if (fe.DataContext is not MediaItem item || item.Thumbnail is not null) return;
+        if (fe.DataContext is not MediaItem item) return;
+        if (item.Thumbnail is not null)
+        {
+            _thumbnailLru.Touch(item);
+            return;
+        }
 
         var cts = new CancellationTokenSource();
         _thumbCtsMap[fe] = cts;
@@ -97,7 +105,10 @@ public partial class FilmstripBar : System.Windows.Controls.UserControl
         {
             var thumb = await ImageLoaderService.LoadThumbnailAsync(item, 128, cts.Token);
             if (!cts.IsCancellationRequested && thumb != null)
+            {
                 item.Thumbnail = thumb;
+                _thumbnailLru.Track(item);
+            }
         }
         catch (OperationCanceledException) { }
         catch

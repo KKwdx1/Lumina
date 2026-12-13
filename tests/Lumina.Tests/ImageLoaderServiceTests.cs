@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using ImageMagick;
 using Lumina.Models;
 using Lumina.Services;
 using Xunit;
@@ -22,15 +23,18 @@ public sealed class ImageLoaderServiceTests : IDisposable
         try { Directory.Delete(_tempDir, true); } catch { }
     }
 
-    private string CreateSamplePng(string name, byte r = 64, byte g = 128, byte b = 255)
+    private string CreateSamplePng(string name, int width = 2, int height = 2, byte r = 64, byte g = 128, byte b = 255)
     {
         string path = Path.Combine(_tempDir, name);
-        byte[] pixels =
-        [
-            b, g, r, 255, b, g, r, 255,
-            b, g, r, 255, b, g, r, 255
-        ];
-        var bmp = BitmapSource.Create(2, 2, 96, 96, PixelFormats.Bgra32, null, pixels, 8);
+        byte[] pixels = new byte[width * height * 4];
+        for (int i = 0; i < pixels.Length; i += 4)
+        {
+            pixels[i] = b;
+            pixels[i + 1] = g;
+            pixels[i + 2] = r;
+            pixels[i + 3] = 255;
+        }
+        var bmp = BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgra32, null, pixels, width * 4);
         var encoder = new PngBitmapEncoder();
         encoder.Frames.Add(BitmapFrame.Create(bmp));
         using var fs = File.Create(path);
@@ -38,12 +42,37 @@ public sealed class ImageLoaderServiceTests : IDisposable
         return path;
     }
 
-    private static MediaItem CreateMediaItem(string path) => new()
+    private string CreateSampleAnimatedGif(string name, int width, int height, int frameCount)
+    {
+        string path = Path.Combine(_tempDir, name);
+        using var collection = new MagickImageCollection();
+        for (int i = 0; i < frameCount; i++)
+        {
+            var color = new MagickColor((byte)(40 * i), 120, 200);
+            var frame = new MagickImage(color, (uint)width, (uint)height)
+            {
+                AnimationDelay = 5
+            };
+            collection.Add(frame);
+        }
+        collection.Write(path, MagickFormat.Gif);
+        return path;
+    }
+
+    private static BitmapSource CreateDummyBitmap()
+    {
+        byte[] pixels = [255, 0, 0, 255];
+        var bmp = BitmapSource.Create(1, 1, 96, 96, PixelFormats.Bgra32, null, pixels, 4);
+        bmp.Freeze();
+        return bmp;
+    }
+
+    private static MediaItem CreateMediaItem(string path, MediaKind kind = MediaKind.StaticImage) => new()
     {
         FullPath = path,
         FileName = Path.GetFileName(path),
         Extension = Path.GetExtension(path),
-        Kind = MediaKind.StaticImage
+        Kind = kind
     };
 
     [Fact]
@@ -98,5 +127,119 @@ public sealed class ImageLoaderServiceTests : IDisposable
 
         Assert.NotSame(firstA, secondA);
         Assert.NotSame(firstB, secondB);
+    }
+
+    [Fact]
+    public void ComputeDefaultMaxCacheBytes_ReturnsWithinDynamicBounds()
+    {
+        long bytes = ImageLoaderService.ComputeDefaultMaxCacheBytes();
+
+        Assert.InRange(bytes, ImageLoaderService.MinDynamicCacheBytes, ImageLoaderService.MaxDynamicCacheBytes);
+    }
+
+    [Fact]
+    public async Task LoadAsync_EvictsOldestEntriesWhenByteBudgetExceeded()
+    {
+        // Each 10x10 BGRA32 image is 400 bytes; 900-byte budget fits at most 2 entries.
+        var loader = new ImageLoaderService(maxCacheEntries: 9, maxCacheBytes: 900);
+        var itemA = CreateMediaItem(CreateSamplePng("budget-a.png", 10, 10));
+        var itemB = CreateMediaItem(CreateSamplePng("budget-b.png", 10, 10));
+        var itemC = CreateMediaItem(CreateSamplePng("budget-c.png", 10, 10));
+
+        var firstA = await loader.LoadAsync(itemA);
+        var firstB = await loader.LoadAsync(itemB);
+        var firstC = await loader.LoadAsync(itemC);
+
+        Assert.NotNull(firstA);
+        Assert.NotNull(firstB);
+        Assert.NotNull(firstC);
+        Assert.Equal(2, loader.CachedCount);
+        Assert.Equal(800, loader.CurrentCacheBytes);
+
+        // B and C should still be cached; A should have been evicted.
+        var secondB = await loader.LoadAsync(itemB);
+        var secondC = await loader.LoadAsync(itemC);
+        Assert.Same(firstB, secondB);
+        Assert.Same(firstC, secondC);
+
+        var secondA = await loader.LoadAsync(itemA);
+        Assert.NotSame(firstA, secondA);
+    }
+
+    [Fact]
+    public async Task LoadAsync_SingleImageExceedingByteBudget_ReturnsWithoutCaching()
+    {
+        // 20x20 BGRA32 = 1600 bytes > 500-byte cache budget
+        var loader = new ImageLoaderService(maxCacheEntries: 9, maxCacheBytes: 500);
+        var huge = CreateMediaItem(CreateSamplePng("huge.png", 20, 20));
+
+        var first = await loader.LoadAsync(huge);
+        var second = await loader.LoadAsync(huge);
+
+        Assert.NotNull(first);
+        Assert.Equal(1600, first!.EstimatedBytes);
+        Assert.Equal(0, loader.CachedCount);
+        Assert.Equal(0, loader.CurrentCacheBytes);
+        Assert.NotSame(first, second);
+    }
+
+    [Fact]
+    public async Task LoadAsync_AnimatedGifExceedingBudget_DownscalesAndPreservesAllFrames()
+    {
+        // 40x40 * 4 bytes * 4 frames = 25,600 bytes; cap animated budget to 6,400 bytes -> should scale down to <= 20x20 while keeping all 4 frames.
+        var loader = new ImageLoaderService(maxCacheEntries: 9, maxCacheBytes: 100_000, maxAnimatedImageBytes: 6_400);
+        var gifItem = CreateMediaItem(CreateSampleAnimatedGif("anim.gif", 40, 40, 4), MediaKind.AnimatedImage);
+
+        var loaded = await loader.LoadAsync(gifItem);
+
+        Assert.NotNull(loaded);
+        Assert.True(loaded!.IsAnimated);
+        Assert.Equal(4, loaded.AnimationFrames!.Count);
+        Assert.True(loaded.PixelWidth <= 20 && loaded.PixelHeight <= 20);
+        Assert.True(loaded.EstimatedBytes <= 6_400);
+        Assert.Equal(1, loader.CachedCount);
+    }
+
+    [Fact]
+    public async Task PreloadNeighbors_CachesNeighborsAndCancelPreloadsIsSafe()
+    {
+        var loader = new ImageLoaderService(maxCacheEntries: 9, maxCacheBytes: 100_000, maxPreloadConcurrency: 2);
+        var itemA = CreateMediaItem(CreateSamplePng("pre-a.png", 8, 8));
+        var itemB = CreateMediaItem(CreateSamplePng("pre-b.png", 8, 8));
+
+        loader.PreloadNeighbors([itemA, itemB]);
+
+        // Poll briefly for background preload to finish
+        for (int i = 0; i < 40 && loader.CachedCount < 2; i++)
+        {
+            await Task.Delay(25);
+        }
+
+        Assert.Equal(2, loader.CachedCount);
+        loader.CancelPreloads();
+    }
+
+    [Fact]
+    public void ThumbnailLruTracker_EvictsOldestThumbnailAndRespectsTouch()
+    {
+        var tracker = new ThumbnailLruTracker(maxEntries: 2);
+        var itemA = CreateMediaItem(Path.Combine(_tempDir, "t-a.png"));
+        var itemB = CreateMediaItem(Path.Combine(_tempDir, "t-b.png"));
+        var itemC = CreateMediaItem(Path.Combine(_tempDir, "t-c.png"));
+
+        itemA.Thumbnail = CreateDummyBitmap();
+        itemB.Thumbnail = CreateDummyBitmap();
+        itemC.Thumbnail = CreateDummyBitmap();
+
+        tracker.Track(itemA);
+        tracker.Track(itemB);
+        // Touch A so B becomes the least recently used
+        tracker.Touch(itemA);
+        tracker.Track(itemC);
+
+        Assert.Equal(2, tracker.Count);
+        Assert.NotNull(itemA.Thumbnail);
+        Assert.Null(itemB.Thumbnail);
+        Assert.NotNull(itemC.Thumbnail);
     }
 }

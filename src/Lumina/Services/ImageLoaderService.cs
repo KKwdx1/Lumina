@@ -16,6 +16,7 @@ public sealed class LoadedImageResult
     public List<AnimatedFrame>? AnimationFrames { get; init; }
     public int PixelWidth { get; init; }
     public int PixelHeight { get; init; }
+    public long EstimatedBytes { get; init; }
     public string FormatName { get; init; } = "";
     public List<KeyValuePair<string, string>> ExifDetails { get; init; } = new();
     public bool IsAnimated => AnimationFrames is { Count: > 1 };
@@ -29,18 +30,74 @@ public sealed class AnimatedFrame
 
 public sealed class ImageLoaderService
 {
-    private const int MaxCacheEntries = 9;
+    public const int DefaultMaxCacheEntries = 9;
+    public const long MinDynamicCacheBytes = 256L * 1024 * 1024;
+    public const long MaxDynamicCacheBytes = 1024L * 1024 * 1024;
+    public const long MaxAnimatedBudgetBytes = 256L * 1024 * 1024;
+    public const int DefaultMaxPreloadConcurrency = 2;
+
+    private readonly int _maxCacheEntries;
+    private readonly long _maxCacheBytes;
+    private readonly long _maxAnimatedImageBytes;
     private readonly LinkedList<string> _lruOrder = new();
     private readonly Dictionary<string, LoadedImageResult> _cache = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _cacheLock = new();
+    private long _currentCacheBytes;
     private readonly ConcurrentDictionary<string, Task<LoadedImageResult?>> _inflight = new(StringComparer.OrdinalIgnoreCase);
+
+    private readonly object _preloadLock = new();
+    private CancellationTokenSource? _preloadCts;
+    private readonly SemaphoreSlim _preloadSemaphore;
+    private readonly ConcurrentDictionary<string, byte> _preloadInflight = new(StringComparer.OrdinalIgnoreCase);
+
+    public ImageLoaderService(
+        int maxCacheEntries = DefaultMaxCacheEntries,
+        long? maxCacheBytes = null,
+        long? maxAnimatedImageBytes = null,
+        int maxPreloadConcurrency = DefaultMaxPreloadConcurrency)
+    {
+        _maxCacheEntries = Math.Max(1, maxCacheEntries);
+        _maxCacheBytes = Math.Max(1, maxCacheBytes ?? ComputeDefaultMaxCacheBytes());
+        _maxAnimatedImageBytes = Math.Max(1, maxAnimatedImageBytes ?? Math.Min(Math.Max(1, _maxCacheBytes / 2), MaxAnimatedBudgetBytes));
+        _preloadSemaphore = new SemaphoreSlim(Math.Max(1, maxPreloadConcurrency));
+    }
+
+    public int MaxCacheEntries => _maxCacheEntries;
+    public long MaxCacheBytes => _maxCacheBytes;
+    public long MaxAnimatedImageBytes => _maxAnimatedImageBytes;
+
+    public long CurrentCacheBytes
+    {
+        get
+        {
+            lock (_cacheLock) return _currentCacheBytes;
+        }
+    }
+
+    public int CachedCount
+    {
+        get
+        {
+            lock (_cacheLock) return _cache.Count;
+        }
+    }
+
+    public static long ComputeDefaultMaxCacheBytes()
+    {
+        long totalMemory = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
+        if (totalMemory <= 0)
+            return 512L * 1024 * 1024;
+        long fivePercent = totalMemory / 20;
+        return Math.Clamp(fivePercent, MinDynamicCacheBytes, MaxDynamicCacheBytes);
+    }
 
     public void Invalidate(string path)
     {
         lock (_cacheLock)
         {
-            if (_cache.Remove(path))
+            if (_cache.Remove(path, out var removed))
             {
+                _currentCacheBytes = Math.Max(0, _currentCacheBytes - removed.EstimatedBytes);
                 var node = _lruOrder.Find(path);
                 if (node != null) _lruOrder.Remove(node);
             }
@@ -49,10 +106,28 @@ public sealed class ImageLoaderService
 
     public void ClearCache()
     {
+        CancelPreloads();
         lock (_cacheLock)
         {
             _cache.Clear();
             _lruOrder.Clear();
+            _currentCacheBytes = 0;
+        }
+    }
+
+    public void CancelPreloads()
+    {
+        CancellationTokenSource? oldCts;
+        lock (_preloadLock)
+        {
+            oldCts = _preloadCts;
+            _preloadCts = null;
+        }
+
+        if (oldCts is not null)
+        {
+            try { oldCts.Cancel(); } catch { }
+            oldCts.Dispose();
         }
     }
 
@@ -74,20 +149,10 @@ public sealed class ImageLoaderService
                 if (ct.IsCancellationRequested || !File.Exists(item.FullPath))
                     return null;
 
-                var result = DecodeImage(item);
+                var result = DecodeImage(item, _maxAnimatedImageBytes);
                 if (result != null)
                 {
-                    lock (_cacheLock)
-                    {
-                        _cache[item.FullPath] = result;
-                        TouchLru(item.FullPath);
-                        while (_lruOrder.Count > MaxCacheEntries)
-                        {
-                            var oldest = _lruOrder.Last!.Value;
-                            _lruOrder.RemoveLast();
-                            _cache.Remove(oldest);
-                        }
-                    }
+                    StoreInCache(item.FullPath, result);
                 }
                 return result;
             }
@@ -104,14 +169,95 @@ public sealed class ImageLoaderService
 
     public void PreloadNeighbors(IEnumerable<MediaItem> neighbors)
     {
+        CancellationToken preloadCt;
+        CancellationTokenSource? oldCts;
+        lock (_preloadLock)
+        {
+            oldCts = _preloadCts;
+            _preloadCts = new CancellationTokenSource();
+            preloadCt = _preloadCts.Token;
+        }
+
+        if (oldCts is not null)
+        {
+            try { oldCts.Cancel(); } catch { }
+            oldCts.Dispose();
+        }
+
         foreach (var neighbor in neighbors)
         {
+            if (preloadCt.IsCancellationRequested) break;
             if (!neighbor.IsImage) continue;
+
             lock (_cacheLock)
             {
                 if (_cache.ContainsKey(neighbor.FullPath)) continue;
             }
-            _ = LoadAsync(neighbor);
+            if (_inflight.ContainsKey(neighbor.FullPath)) continue;
+            if (!_preloadInflight.TryAdd(neighbor.FullPath, 0)) continue;
+
+            var target = neighbor;
+            _ = Task.Run(async () =>
+            {
+                bool acquired = false;
+                try
+                {
+                    await _preloadSemaphore.WaitAsync(preloadCt);
+                    acquired = true;
+
+                    if (preloadCt.IsCancellationRequested || !File.Exists(target.FullPath))
+                        return;
+
+                    lock (_cacheLock)
+                    {
+                        if (_cache.ContainsKey(target.FullPath)) return;
+                    }
+
+                    var result = DecodeImage(target, _maxAnimatedImageBytes);
+                    if (result != null && !preloadCt.IsCancellationRequested)
+                    {
+                        StoreInCache(target.FullPath, result);
+                    }
+                }
+                catch (OperationCanceledException) { }
+                catch { }
+                finally
+                {
+                    if (acquired)
+                        _preloadSemaphore.Release();
+                    _preloadInflight.TryRemove(target.FullPath, out _);
+                }
+            }, preloadCt);
+        }
+    }
+
+    private void StoreInCache(string path, LoadedImageResult result)
+    {
+        // Guard: if a single image exceeds the entire cache budget, display it without caching
+        if (result.EstimatedBytes > _maxCacheBytes)
+            return;
+
+        lock (_cacheLock)
+        {
+            if (_cache.TryGetValue(path, out var existing))
+            {
+                _currentCacheBytes = Math.Max(0, _currentCacheBytes - existing.EstimatedBytes);
+            }
+
+            _cache[path] = result;
+            _currentCacheBytes += result.EstimatedBytes;
+            TouchLru(path);
+
+            while ((_lruOrder.Count > _maxCacheEntries || _currentCacheBytes > _maxCacheBytes)
+                   && _lruOrder.Count > 1)
+            {
+                var oldest = _lruOrder.Last!.Value;
+                _lruOrder.RemoveLast();
+                if (_cache.Remove(oldest, out var evicted))
+                {
+                    _currentCacheBytes = Math.Max(0, _currentCacheBytes - evicted.EstimatedBytes);
+                }
+            }
         }
     }
 
@@ -123,7 +269,10 @@ public sealed class ImageLoaderService
         _lruOrder.AddFirst(path);
     }
 
-    private static LoadedImageResult? DecodeImage(MediaItem item)
+    private static long EstimateFrameBytes(int width, int height) =>
+        Math.Max(1L, (long)width * height * 4L);
+
+    private static LoadedImageResult? DecodeImage(MediaItem item, long maxAnimatedBytes)
     {
         // Fast WIC path for common static formats (JPG, PNG, BMP, ICO)
         if (item.Kind == MediaKind.StaticImage && MediaFormatRegistry.IsFastWicFormat(item.Extension))
@@ -141,7 +290,7 @@ public sealed class ImageLoaderService
         // Animated images (GIF, WebP, APNG)
         if (item.Kind == MediaKind.AnimatedImage)
         {
-            return DecodeAnimatedWithMagick(item.FullPath);
+            return DecodeAnimatedWithMagick(item.FullPath, maxAnimatedBytes);
         }
 
         // Universal Magick.NET path (HEIC, HEIF, AVIF, RAW, SVG, TIFF, PSD, JXL, fallback)
@@ -171,6 +320,7 @@ public sealed class ImageLoaderService
             FirstFrame = oriented,
             PixelWidth = oriented.PixelWidth,
             PixelHeight = oriented.PixelHeight,
+            EstimatedBytes = EstimateFrameBytes(oriented.PixelWidth, oriented.PixelHeight),
             FormatName = ext.TrimStart('.').ToUpperInvariant(),
             ExifDetails = exifDetails
         };
@@ -190,12 +340,13 @@ public sealed class ImageLoaderService
             FirstFrame = bmp,
             PixelWidth = (int)image.Width,
             PixelHeight = (int)image.Height,
+            EstimatedBytes = EstimateFrameBytes((int)image.Width, (int)image.Height),
             FormatName = format,
             ExifDetails = exifDetails
         };
     }
 
-    private static LoadedImageResult DecodeAnimatedWithMagick(string path)
+    private static LoadedImageResult DecodeAnimatedWithMagick(string path, long maxAnimatedBytes)
     {
         using var collection = new MagickImageCollection(path);
         if (collection.Count <= 1)
@@ -208,22 +359,45 @@ public sealed class ImageLoaderService
                 FirstFrame = bmp,
                 PixelWidth = (int)single.Width,
                 PixelHeight = (int)single.Height,
+                EstimatedBytes = EstimateFrameBytes((int)single.Width, (int)single.Height),
                 FormatName = single.Format.ToString(),
                 ExifDetails = ExtractMagickExif(single)
             };
         }
 
         collection.Coalesce();
-        var frames = new List<AnimatedFrame>(collection.Count);
-        int maxFrames = Math.Min(collection.Count, 300); // guard extreme GIF memory
-        for (int i = 0; i < maxFrames; i++)
+        int frameCount = collection.Count;
+        int origWidth = (int)collection[0].Width;
+        int origHeight = (int)collection[0].Height;
+        long estimatedTotal = (long)origWidth * origHeight * 4L * frameCount;
+
+        bool shouldScale = estimatedTotal > maxAnimatedBytes && origWidth > 1 && origHeight > 1;
+        MagickGeometry? targetGeometry = null;
+        if (shouldScale)
+        {
+            double scale = Math.Sqrt((double)maxAnimatedBytes / estimatedTotal);
+            uint targetW = (uint)Math.Max(1, (int)Math.Floor(origWidth * scale));
+            uint targetH = (uint)Math.Max(1, (int)Math.Floor(origHeight * scale));
+            targetGeometry = new MagickGeometry(targetW, targetH) { IgnoreAspectRatio = true };
+        }
+
+        var frames = new List<AnimatedFrame>(frameCount);
+        long totalBytes = 0;
+        for (int i = 0; i < frameCount; i++)
         {
             var frame = collection[i];
+            if (targetGeometry is not null)
+            {
+                frame.Resize(targetGeometry);
+            }
+
             int delayMs = (int)frame.AnimationDelay * 10;
             if (delayMs <= 10) delayMs = 100;
+            var bmp = MagickImageToBitmapSource(frame);
+            totalBytes += EstimateFrameBytes(bmp.PixelWidth, bmp.PixelHeight);
             frames.Add(new AnimatedFrame
             {
-                Image = MagickImageToBitmapSource(frame),
+                Image = bmp,
                 DelayMs = delayMs
             });
         }
@@ -234,6 +408,7 @@ public sealed class ImageLoaderService
             AnimationFrames = frames,
             PixelWidth = frames[0].Image.PixelWidth,
             PixelHeight = frames[0].Image.PixelHeight,
+            EstimatedBytes = totalBytes,
             FormatName = $"{collection[0].Format} (動態, {collection.Count} 幀)"
         };
     }
@@ -506,8 +681,8 @@ public sealed class ImageLoaderService
         {
             var guid = new Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b");
             SHCreateItemFromParsingName(path, IntPtr.Zero, ref guid, out var factory);
-            // SIIGBF_BIGGERSIZEOK (0x01) | optional SIIGBF_INCACHEONLY (0x100)
-            int flags = cacheOnly ? (0x01 | 0x100) : 0x01;
+            // SIIGBF_RESIZETOFIT (0x00) | optional SIIGBF_INCACHEONLY (0x100) — cap thumbnail to requested size
+            int flags = cacheOnly ? 0x100 : 0x00;
             factory.GetImage(new SIZE { cx = size, cy = size }, flags, out hBitmap);
             if (hBitmap == IntPtr.Zero) return null;
 
