@@ -121,4 +121,64 @@ public class FolderNavigatorTests : IDisposable
         Assert.Single(neighbors);
         Assert.Equal("4.jpg", neighbors[0].FileName);
     }
+
+    [Fact]
+    public async Task LoadFromPathAsync_FirstFrameFirst_SelectsTargetOnceAndPopulatesSortedList()
+    {
+        CreateFile("img10.jpg");
+        var img2 = CreateFile("img2.jpg");
+        CreateFile("img1.jpg");
+
+        using var nav = new FolderNavigator();
+        var changedItems = new List<string?>();
+        nav.CurrentItemChanged += item => changedItems.Add(item?.FileName);
+
+        bool loaded = await nav.LoadFromPathAsync(img2, SortMode.NaturalName);
+
+        Assert.True(loaded);
+        Assert.Equal(3, nav.Count);
+        Assert.Equal(["img1.jpg", "img2.jpg", "img10.jpg"], nav.Items.Select(x => x.FileName).ToArray());
+        Assert.Equal(1, nav.CurrentIndex);
+        Assert.Equal("img2.jpg", nav.CurrentItem?.FileName);
+        Assert.Single(changedItems);
+        Assert.Equal("img2.jpg", changedItems[0]);
+    }
+
+    [Fact]
+    public void GetPreloadNeighbors_DirectionAware_PrioritizesTravelDirection()
+    {
+        var f1 = CreateFile("1.jpg");
+        CreateFile("2.jpg");
+        CreateFile("3.jpg");
+        CreateFile("4.jpg");
+        CreateFile("5.jpg");
+
+        using var nav = new FolderNavigator();
+        nav.LoadFromPath(f1, SortMode.NaturalName);
+
+        // Move forward to 2.jpg then 3.jpg (direction = +1)
+        nav.MoveNext();
+        nav.MoveNext();
+        var forwardNeighbors = nav.GetPreloadNeighbors(radius: 2);
+        Assert.Equal(["4.jpg", "5.jpg", "2.jpg"], forwardNeighbors.Select(x => x.FileName).ToArray());
+
+        // Move backward to 2.jpg (direction = -1)
+        nav.MovePrevious();
+        var backwardNeighbors = nav.GetPreloadNeighbors(radius: 2);
+        Assert.Equal(["1.jpg", "5.jpg", "3.jpg"], backwardNeighbors.Select(x => x.FileName).ToArray());
+    }
+
+    [Fact]
+    public void BatchObservableCollection_ReplaceAll_EmitsSingleResetNotification()
+    {
+        var batch = new BatchObservableCollection<int>();
+        var actions = new List<System.Collections.Specialized.NotifyCollectionChangedAction>();
+        batch.CollectionChanged += (_, e) => actions.Add(e.Action);
+
+        batch.ReplaceAll([1, 2, 3, 4, 5]);
+
+        Assert.Equal([1, 2, 3, 4, 5], batch.ToArray());
+        Assert.Single(actions);
+        Assert.Equal(System.Collections.Specialized.NotifyCollectionChangedAction.Reset, actions[0]);
+    }
 }

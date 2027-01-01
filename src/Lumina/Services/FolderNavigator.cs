@@ -7,11 +7,13 @@ namespace Lumina.Services;
 
 public sealed class FolderNavigator : IDisposable
 {
-    private readonly ObservableCollection<MediaItem> _items = new();
+    private readonly BatchObservableCollection<MediaItem> _items = new();
     private FileSystemWatcher? _watcher;
     private System.Timers.Timer? _debounceTimer;
+    private CancellationTokenSource? _scanCts;
     private string? _currentFolder;
     private int _currentIndex = -1;
+    private int _lastMoveDirection = 1;
     private SortMode _sortMode = SortMode.NaturalName;
     private readonly Random _rng = new();
 
@@ -28,27 +30,10 @@ public sealed class FolderNavigator : IDisposable
 
     public bool LoadFromPath(string path, SortMode sortMode)
     {
+        CancelPendingScan();
         _sortMode = sortMode;
-        if (string.IsNullOrWhiteSpace(path)) return false;
-
-        string? folder;
-        string? targetFile = null;
-
-        if (Directory.Exists(path))
-        {
-            folder = Path.GetFullPath(path);
-        }
-        else if (File.Exists(path))
-        {
-            targetFile = Path.GetFullPath(path);
-            folder = Path.GetDirectoryName(targetFile);
-        }
-        else
-        {
+        if (!TryResolveTarget(path, out string? folder, out string? targetFile) || string.IsNullOrEmpty(folder))
             return false;
-        }
-
-        if (string.IsNullOrEmpty(folder)) return false;
 
         bool folderChanged = !string.Equals(_currentFolder, folder, StringComparison.OrdinalIgnoreCase);
         _currentFolder = folder;
@@ -61,6 +46,136 @@ public sealed class FolderNavigator : IDisposable
         }
 
         return _items.Count > 0;
+    }
+
+    public async Task<bool> LoadFromPathAsync(string path, SortMode sortMode)
+    {
+        CancelPendingScan();
+        _sortMode = sortMode;
+        if (!TryResolveTarget(path, out string? folder, out string? targetFile) || string.IsNullOrEmpty(folder))
+            return false;
+
+        var scanCts = new CancellationTokenSource();
+        _scanCts = scanCts;
+        var ct = scanCts.Token;
+
+        bool folderChanged = !string.Equals(_currentFolder, folder, StringComparison.OrdinalIgnoreCase);
+        _currentFolder = folder;
+
+        var existingThumbs = SnapshotExistingThumbnails();
+
+        // First-Frame First: if opening a specific supported media file, display it immediately
+        MediaItem? immediateItem = null;
+        if (!string.IsNullOrEmpty(targetFile))
+        {
+            var kind = MediaFormatRegistry.GetMediaKind(targetFile);
+            if (kind is not null)
+            {
+                try
+                {
+                    var fi = new FileInfo(targetFile);
+                    immediateItem = new MediaItem
+                    {
+                        FullPath = fi.FullName,
+                        FileName = fi.Name,
+                        Extension = fi.Extension.ToLowerInvariant(),
+                        Kind = kind.Value,
+                        FileSize = fi.Length,
+                        LastWriteTime = fi.LastWriteTime
+                    };
+                    if (existingThumbs.TryGetValue(fi.FullName, out var thumb))
+                        immediateItem.Thumbnail = thumb;
+
+                    _items.ReplaceAll([immediateItem]);
+                    _currentIndex = -1;
+                    PlaylistUpdated?.Invoke();
+                    SelectIndex(0);
+                }
+                catch
+                {
+                    immediateItem = null;
+                }
+            }
+        }
+
+        if (folderChanged)
+        {
+            SetupWatcher(folder);
+        }
+
+        List<MediaItem> sorted;
+        try
+        {
+            sorted = await Task.Run(() => EnumerateAndSortFolder(folder, sortMode, existingThumbs, immediateItem, ct), ct);
+        }
+        catch (OperationCanceledException)
+        {
+            return _items.Count > 0;
+        }
+
+        if (ct.IsCancellationRequested || !string.Equals(_currentFolder, folder, StringComparison.OrdinalIgnoreCase))
+            return _items.Count > 0;
+
+        string? keepPath = CurrentItem?.FullPath ?? targetFile;
+        _items.ReplaceAll(sorted);
+
+        if (_items.Count == 0)
+        {
+            _currentIndex = -1;
+            PlaylistUpdated?.Invoke();
+            CurrentItemChanged?.Invoke(null);
+            return false;
+        }
+
+        int newIdx = FindIndexByPath(keepPath);
+        if (newIdx < 0) newIdx = 0;
+
+        if (immediateItem is not null && ReferenceEquals(_items[newIdx], immediateItem))
+        {
+            // Target item is already displayed; update index and playlist header without reloading media
+            _currentIndex = newIdx;
+            _items[_currentIndex].IsSelected = true;
+            PlaylistUpdated?.Invoke();
+        }
+        else
+        {
+            _currentIndex = -1;
+            PlaylistUpdated?.Invoke();
+            SelectIndex(newIdx);
+        }
+
+        return true;
+    }
+
+    private static bool TryResolveTarget(string path, out string? folder, out string? targetFile)
+    {
+        folder = null;
+        targetFile = null;
+        if (string.IsNullOrWhiteSpace(path)) return false;
+
+        if (Directory.Exists(path))
+        {
+            folder = Path.GetFullPath(path);
+            return true;
+        }
+        if (File.Exists(path))
+        {
+            targetFile = Path.GetFullPath(path);
+            folder = Path.GetDirectoryName(targetFile);
+            return !string.IsNullOrEmpty(folder);
+        }
+        return false;
+    }
+
+    private void CancelPendingScan()
+    {
+        var old = _scanCts;
+        _scanCts = null;
+        if (old is not null)
+        {
+            try { old.Cancel(); } catch { }
+            old.Dispose();
+        }
     }
 
     public void SetSortMode(SortMode mode)
@@ -85,7 +200,7 @@ public sealed class FolderNavigator : IDisposable
             if (_items.Count > 1)
                 WrapNotification?.Invoke("已回到第一個檔案");
         }
-        return SelectIndex(next);
+        return SelectIndexCore(next, explicitDirection: 1);
     }
 
     public MediaItem? MovePrevious()
@@ -98,10 +213,12 @@ public sealed class FolderNavigator : IDisposable
             if (_items.Count > 1)
                 WrapNotification?.Invoke("已跳至最後一個檔案");
         }
-        return SelectIndex(prev);
+        return SelectIndexCore(prev, explicitDirection: -1);
     }
 
-    public MediaItem? SelectIndex(int index)
+    public MediaItem? SelectIndex(int index) => SelectIndexCore(index, explicitDirection: null);
+
+    private MediaItem? SelectIndexCore(int index, int? explicitDirection)
     {
         if (_items.Count == 0)
         {
@@ -111,6 +228,15 @@ public sealed class FolderNavigator : IDisposable
         }
 
         index = Math.Clamp(index, 0, _items.Count - 1);
+        if (explicitDirection.HasValue)
+        {
+            _lastMoveDirection = explicitDirection.Value >= 0 ? 1 : -1;
+        }
+        else if (_currentIndex >= 0 && index != _currentIndex)
+        {
+            _lastMoveDirection = index > _currentIndex ? 1 : -1;
+        }
+
         if (_currentIndex >= 0 && _currentIndex < _items.Count)
             _items[_currentIndex].IsSelected = false;
 
@@ -150,38 +276,61 @@ public sealed class FolderNavigator : IDisposable
     public List<MediaItem> GetPreloadNeighbors(int radius = 2)
     {
         var result = new List<MediaItem>();
-        if (_items.Count <= 1 || _currentIndex < 0) return result;
+        if (_items.Count <= 1 || _currentIndex < 0 || radius <= 0) return result;
 
+        var seen = new HashSet<int> { _currentIndex };
+        int dir = _lastMoveDirection >= 0 ? 1 : -1;
+
+        // Direction-aware: prioritize items ahead in the current travel direction
         for (int offset = 1; offset <= radius; offset++)
         {
-            int next = (_currentIndex + offset) % _items.Count;
-            if (_items[next].IsImage) result.Add(_items[next]);
-
-            int prev = (_currentIndex - offset + _items.Count) % _items.Count;
-            if (prev != next && _items[prev].IsImage) result.Add(_items[prev]);
+            int ahead = ((_currentIndex + dir * offset) % _items.Count + _items.Count) % _items.Count;
+            if (seen.Add(ahead) && _items[ahead].IsImage)
+                result.Add(_items[ahead]);
         }
+
+        // Keep 1 item behind for instant back-step
+        int behind = ((_currentIndex - dir) % _items.Count + _items.Count) % _items.Count;
+        if (seen.Add(behind) && _items[behind].IsImage)
+            result.Add(_items[behind]);
+
         return result;
     }
 
-    private void ScanFolder(string? targetFile)
+    private Dictionary<string, System.Windows.Media.Imaging.BitmapSource?> SnapshotExistingThumbnails()
     {
-        if (string.IsNullOrEmpty(_currentFolder) || !Directory.Exists(_currentFolder)) return;
-
         var existingThumbs = new Dictionary<string, System.Windows.Media.Imaging.BitmapSource?>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in _items)
         {
             if (item.Thumbnail != null)
                 existingThumbs[item.FullPath] = item.Thumbnail;
         }
+        return existingThumbs;
+    }
 
+    private List<MediaItem> EnumerateAndSortFolder(
+        string folder,
+        SortMode sortMode,
+        Dictionary<string, System.Windows.Media.Imaging.BitmapSource?> existingThumbs,
+        MediaItem? preserveItem,
+        CancellationToken ct)
+    {
         var list = new List<MediaItem>();
         try
         {
-            var dirInfo = new DirectoryInfo(_currentFolder);
+            var dirInfo = new DirectoryInfo(folder);
             foreach (var fi in dirInfo.EnumerateFiles())
             {
+                if (ct.IsCancellationRequested) break;
                 var kind = MediaFormatRegistry.GetMediaKind(fi.FullName);
                 if (kind is null) continue;
+
+                if (preserveItem is not null &&
+                    string.Equals(fi.FullName, preserveItem.FullPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    list.Add(preserveItem);
+                    continue;
+                }
 
                 var item = new MediaItem
                 {
@@ -203,23 +352,29 @@ public sealed class FolderNavigator : IDisposable
             // Ignore transient access errors
         }
 
-        var sorted = SortList(list);
-        _items.Clear();
-        foreach (var item in sorted)
-            _items.Add(item);
+        return SortList(list, sortMode);
+    }
 
-        int newIdx = -1;
-        if (!string.IsNullOrEmpty(targetFile))
+    private int FindIndexByPath(string? fullPath)
+    {
+        if (string.IsNullOrEmpty(fullPath)) return -1;
+        for (int i = 0; i < _items.Count; i++)
         {
-            for (int i = 0; i < _items.Count; i++)
-            {
-                if (string.Equals(_items[i].FullPath, targetFile, StringComparison.OrdinalIgnoreCase))
-                {
-                    newIdx = i;
-                    break;
-                }
-            }
+            if (string.Equals(_items[i].FullPath, fullPath, StringComparison.OrdinalIgnoreCase))
+                return i;
         }
+        return -1;
+    }
+
+    private void ScanFolder(string? targetFile)
+    {
+        if (string.IsNullOrEmpty(_currentFolder) || !Directory.Exists(_currentFolder)) return;
+
+        var existingThumbs = SnapshotExistingThumbnails();
+        var sorted = EnumerateAndSortFolder(_currentFolder, _sortMode, existingThumbs, null, CancellationToken.None);
+        _items.ReplaceAll(sorted);
+
+        int newIdx = FindIndexByPath(targetFile);
         if (newIdx < 0 && _items.Count > 0)
             newIdx = 0;
 
@@ -230,31 +385,20 @@ public sealed class FolderNavigator : IDisposable
 
     private void ApplySort(string? keepSelectedPath)
     {
-        var sorted = SortList(_items.ToList());
-        _items.Clear();
-        foreach (var item in sorted)
-            _items.Add(item);
+        var sorted = SortList(_items.ToList(), _sortMode);
+        _items.ReplaceAll(sorted);
 
-        int newIdx = 0;
-        if (!string.IsNullOrEmpty(keepSelectedPath))
-        {
-            for (int i = 0; i < _items.Count; i++)
-            {
-                if (string.Equals(_items[i].FullPath, keepSelectedPath, StringComparison.OrdinalIgnoreCase))
-                {
-                    newIdx = i;
-                    break;
-                }
-            }
-        }
+        int newIdx = FindIndexByPath(keepSelectedPath);
+        if (newIdx < 0) newIdx = 0;
+
         _currentIndex = newIdx;
         for (int i = 0; i < _items.Count; i++)
             _items[i].IsSelected = i == _currentIndex;
     }
 
-    private List<MediaItem> SortList(List<MediaItem> source)
+    private List<MediaItem> SortList(List<MediaItem> source, SortMode sortMode)
     {
-        return _sortMode switch
+        return sortMode switch
         {
             SortMode.NaturalName => source.OrderBy(x => x.FileName, NaturalStringComparer.Instance).ToList(),
             SortMode.DateModifiedDesc => source.OrderByDescending(x => x.LastWriteTime).ThenBy(x => x.FileName, NaturalStringComparer.Instance).ToList(),
@@ -311,41 +455,31 @@ public sealed class FolderNavigator : IDisposable
 
     private void RefreshFromWatcher()
     {
-        if (string.IsNullOrEmpty(_currentFolder) || !Directory.Exists(_currentFolder)) return;
+        _ = RefreshFromWatcherAsync();
+    }
 
-        var oldCurrentPath = CurrentItem?.FullPath;
-        bool currentStillExists = !string.IsNullOrEmpty(oldCurrentPath) && File.Exists(oldCurrentPath);
+    private async Task RefreshFromWatcherAsync()
+    {
+        string? folder = _currentFolder;
+        if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder)) return;
 
-        // Preserve current without reloading video/image if still present
-        var existingThumbs = _items.Where(x => x.Thumbnail != null)
-            .ToDictionary(x => x.FullPath, x => x.Thumbnail, StringComparer.OrdinalIgnoreCase);
+        var oldCurrentItem = CurrentItem;
+        var oldCurrentPath = oldCurrentItem?.FullPath;
+        var sortMode = _sortMode;
+        var existingThumbs = SnapshotExistingThumbnails();
 
-        var list = new List<MediaItem>();
+        List<MediaItem> sorted;
         try
         {
-            foreach (var fi in new DirectoryInfo(_currentFolder).EnumerateFiles())
-            {
-                var kind = MediaFormatRegistry.GetMediaKind(fi.FullName);
-                if (kind is null) continue;
-                var item = new MediaItem
-                {
-                    FullPath = fi.FullName,
-                    FileName = fi.Name,
-                    Extension = fi.Extension.ToLowerInvariant(),
-                    Kind = kind.Value,
-                    FileSize = fi.Length,
-                    LastWriteTime = fi.LastWriteTime
-                };
-                if (existingThumbs.TryGetValue(fi.FullName, out var thumb))
-                    item.Thumbnail = thumb;
-                list.Add(item);
-            }
+            sorted = await Task.Run(() => EnumerateAndSortFolder(folder, sortMode, existingThumbs, oldCurrentItem, CancellationToken.None));
         }
         catch { return; }
 
-        var sorted = SortList(list);
-        _items.Clear();
-        foreach (var item in sorted) _items.Add(item);
+        if (!string.Equals(_currentFolder, folder, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        bool currentStillExists = !string.IsNullOrEmpty(oldCurrentPath) && File.Exists(oldCurrentPath);
+        _items.ReplaceAll(sorted);
 
         if (_items.Count == 0)
         {
@@ -357,15 +491,7 @@ public sealed class FolderNavigator : IDisposable
 
         if (currentStillExists && !string.IsNullOrEmpty(oldCurrentPath))
         {
-            int idx = -1;
-            for (int i = 0; i < _items.Count; i++)
-            {
-                if (string.Equals(_items[i].FullPath, oldCurrentPath, StringComparison.OrdinalIgnoreCase))
-                {
-                    idx = i;
-                    break;
-                }
-            }
+            int idx = FindIndexByPath(oldCurrentPath);
             if (idx >= 0)
             {
                 _currentIndex = idx;
@@ -384,6 +510,7 @@ public sealed class FolderNavigator : IDisposable
 
     public void Dispose()
     {
+        CancelPendingScan();
         _watcher?.Dispose();
         _debounceTimer?.Dispose();
     }

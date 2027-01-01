@@ -242,4 +242,36 @@ public sealed class ImageLoaderServiceTests : IDisposable
         Assert.Null(itemB.Thumbnail);
         Assert.NotNull(itemC.Thumbnail);
     }
+
+    [Fact]
+    public async Task LoadThumbnailAsync_CancellingFirstCaller_DoesNotCancelSecondCaller()
+    {
+        string path = CreateSamplePng("shared-thumb.png", 64, 64);
+        var item = CreateMediaItem(path);
+
+        using var cts1 = new CancellationTokenSource();
+        using var cts2 = new CancellationTokenSource();
+
+        var task1 = ImageLoaderService.LoadThumbnailAsync(item, 64, cts1.Token);
+        var task2 = ImageLoaderService.LoadThumbnailAsync(item, 64, cts2.Token);
+
+        cts1.Cancel();
+
+        _ = await task1;
+        var thumb2 = await task2;
+
+        Assert.NotNull(thumb2);
+        Assert.True(thumb2!.IsFrozen);
+    }
+
+    [Fact]
+    public void ConfigureMagickResourceLimits_SetsMemoryWithinDynamicBounds()
+    {
+        ImageLoaderService.ConfigureMagickResourceLimits();
+
+        Assert.InRange(
+            (long)ResourceLimits.Memory,
+            ImageLoaderService.MinDynamicCacheBytes,
+            ImageLoaderService.MaxDynamicCacheBytes);
+    }
 }

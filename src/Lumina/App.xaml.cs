@@ -13,6 +13,8 @@ public partial class App : System.Windows.Application
     {
         base.OnStartup(e);
 
+        ImageLoaderService.ConfigureMagickResourceLimits();
+
         DispatcherUnhandledException += (_, exArgs) =>
         {
             System.Windows.MessageBox.Show(

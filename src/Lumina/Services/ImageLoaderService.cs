@@ -91,6 +91,16 @@ public sealed class ImageLoaderService
         return Math.Clamp(fivePercent, MinDynamicCacheBytes, MaxDynamicCacheBytes);
     }
 
+    public static void ConfigureMagickResourceLimits()
+    {
+        try
+        {
+            ulong limitBytes = (ulong)ComputeDefaultMaxCacheBytes();
+            ResourceLimits.Memory = limitBytes;
+        }
+        catch { }
+    }
+
     public void Invalidate(string path)
     {
         lock (_cacheLock)
@@ -532,18 +542,42 @@ public sealed class ImageLoaderService
     // Fast Two-Stage + STA-Throttled Thumbnail Pipeline
     // =========================================================================
 
-    private sealed class ThumbWorkItem
+    private sealed class SharedThumbWork
     {
+        public required string PathKey { get; init; }
         public required MediaItem Item { get; init; }
         public required int Size { get; init; }
-        public required CancellationToken Ct { get; init; }
-        public required TaskCompletionSource<BitmapSource?> Tcs { get; init; }
+        public TaskCompletionSource<BitmapSource?> Tcs { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _activeWaiters = 1;
+        private volatile bool _abandoned;
+
+        public bool IsAbandoned => _abandoned;
+
+        public bool TryAddWaiter()
+        {
+            while (true)
+            {
+                if (_abandoned) return false;
+                int current = Volatile.Read(ref _activeWaiters);
+                if (current <= 0) return false;
+                if (Interlocked.CompareExchange(ref _activeWaiters, current + 1, current) == current)
+                    return true;
+            }
+        }
+
+        public void ReleaseWaiter()
+        {
+            if (Interlocked.Decrement(ref _activeWaiters) <= 0)
+            {
+                _abandoned = true;
+            }
+        }
     }
 
     private static readonly object _thumbQueueLock = new();
-    private static readonly Stack<ThumbWorkItem> _thumbWorkStack = new(); // LIFO: newest visible items first
+    private static readonly Stack<SharedThumbWork> _thumbWorkStack = new(); // LIFO: newest visible items first
     private static readonly SemaphoreSlim _thumbQueueSignal = new(0);
-    private static readonly ConcurrentDictionary<string, Task<BitmapSource?>> _thumbInflight = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, SharedThumbWork> _thumbInflight = new(StringComparer.OrdinalIgnoreCase);
     private static bool _thumbWorkersStarted;
 
     private static void EnsureThumbWorkersStarted()
@@ -553,8 +587,8 @@ public sealed class ImageLoaderService
         {
             if (_thumbWorkersStarted) return;
             _thumbWorkersStarted = true;
-            // 2 dedicated STA threads: optimal for Windows Shell COM video thumbnail handlers without saturating disk I/O
-            for (int i = 0; i < 2; i++)
+            int workerCount = Math.Clamp(Environment.ProcessorCount / 2, 2, 4);
+            for (int i = 0; i < workerCount; i++)
             {
                 var t = new Thread(ThumbWorkerLoop)
                 {
@@ -572,7 +606,7 @@ public sealed class ImageLoaderService
         while (true)
         {
             _thumbQueueSignal.Wait();
-            ThumbWorkItem? work = null;
+            SharedThumbWork? work = null;
             lock (_thumbQueueLock)
             {
                 if (_thumbWorkStack.Count > 0)
@@ -580,20 +614,24 @@ public sealed class ImageLoaderService
             }
             if (work is null) continue;
 
-            if (work.Ct.IsCancellationRequested)
-            {
-                work.Tcs.TrySetResult(null);
-                continue;
-            }
-
             try
             {
+                if (work.IsAbandoned)
+                {
+                    work.Tcs.TrySetResult(null);
+                    continue;
+                }
+
                 var bmp = DecodeThumbnailSlow(work.Item, work.Size);
                 work.Tcs.TrySetResult(bmp);
             }
             catch
             {
                 work.Tcs.TrySetResult(null);
+            }
+            finally
+            {
+                _thumbInflight.TryRemove(new KeyValuePair<string, SharedThumbWork>(work.PathKey, work));
             }
         }
     }
@@ -609,23 +647,45 @@ public sealed class ImageLoaderService
             return cached;
 
         // Stage 2: Deduplicated, STA-throttled, LIFO-prioritized on-demand thumbnail generation
+        // Each caller tracks its own cancellation independently so cancelling one caller does not poison others.
         EnsureThumbWorkersStarted();
-        return await _thumbInflight.GetOrAdd(item.FullPath, pathKey =>
-        {
-            var tcs = new TaskCompletionSource<BitmapSource?>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var work = new ThumbWorkItem { Item = item, Size = size, Ct = ct, Tcs = tcs };
-            lock (_thumbQueueLock)
-            {
-                _thumbWorkStack.Push(work);
-            }
-            _thumbQueueSignal.Release();
+        SharedThumbWork work = AcquireOrEnqueueThumbWork(item, size);
 
-            return tcs.Task.ContinueWith(t =>
+        try
+        {
+            return await work.Tcs.Task.WaitAsync(ct);
+        }
+        catch (OperationCanceledException)
+        {
+            work.ReleaseWaiter();
+            return null;
+        }
+    }
+
+    private static SharedThumbWork AcquireOrEnqueueThumbWork(MediaItem item, int size)
+    {
+        string pathKey = item.FullPath;
+        while (true)
+        {
+            if (_thumbInflight.TryGetValue(pathKey, out var existing))
             {
-                _thumbInflight.TryRemove(pathKey, out _);
-                return t.IsCompletedSuccessfully ? t.Result : null;
-            }, TaskScheduler.Default);
-        });
+                if (existing.TryAddWaiter())
+                    return existing;
+                // Existing work was abandoned right before removal; remove and enqueue a fresh one
+                _thumbInflight.TryRemove(new KeyValuePair<string, SharedThumbWork>(pathKey, existing));
+            }
+
+            var created = new SharedThumbWork { PathKey = pathKey, Item = item, Size = size };
+            if (_thumbInflight.TryAdd(pathKey, created))
+            {
+                lock (_thumbQueueLock)
+                {
+                    _thumbWorkStack.Push(created);
+                }
+                _thumbQueueSignal.Release();
+                return created;
+            }
+        }
     }
 
     private static BitmapSource? DecodeThumbnailSlow(MediaItem item, int size)
@@ -633,19 +693,78 @@ public sealed class ImageLoaderService
         var shellThumb = TryGetShellThumbnail(item.FullPath, size, cacheOnly: false);
         if (shellThumb != null) return shellThumb;
 
-        // Fallback for images via Magick.NET (e.g. HEIC/AVIF/RAW without Windows codec)
-        if (item.IsImage)
+        if (!item.IsImage) return null;
+
+        // Fast WIC subsampled decode for common static formats (JPG/PNG/BMP/ICO)
+        if (item.Kind == MediaKind.StaticImage && MediaFormatRegistry.IsFastWicFormat(item.Extension))
         {
-            try
-            {
-                using var img = new MagickImage(item.FullPath);
-                img.AutoOrient();
-                img.Thumbnail((uint)size, (uint)size);
-                return MagickImageToBitmapSource(img);
-            }
-            catch { }
+            var wicThumb = TryDecodeWicThumbnail(item.FullPath, size);
+            if (wicThumb != null) return wicThumb;
         }
-        return null;
+
+        // Fast embedded EXIF/preview thumbnail extraction (avoids full RAW demosaic or full HEIC decode)
+        var embeddedThumb = TryDecodeEmbeddedExifThumbnail(item.FullPath, size);
+        if (embeddedThumb != null) return embeddedThumb;
+
+        // Controlled fallback via Magick.NET
+        try
+        {
+            var settings = new MagickReadSettings
+            {
+                Width = (uint)size,
+                Height = (uint)size
+            };
+            using var img = new MagickImage(item.FullPath, settings);
+            img.AutoOrient();
+            img.Thumbnail((uint)size, (uint)size);
+            return MagickImageToBitmapSource(img);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static BitmapSource? TryDecodeWicThumbnail(string path, int size)
+    {
+        try
+        {
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            var bi = new BitmapImage();
+            bi.BeginInit();
+            bi.CacheOption = BitmapCacheOption.OnLoad;
+            bi.DecodePixelWidth = size;
+            bi.StreamSource = fs;
+            bi.EndInit();
+            bi.Freeze();
+            return bi;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static BitmapSource? TryDecodeEmbeddedExifThumbnail(string path, int size)
+    {
+        try
+        {
+            using var ping = new MagickImage();
+            ping.Ping(path);
+            var exif = ping.GetExifProfile();
+            using var thumb = exif?.CreateThumbnail();
+            if (thumb is null || thumb.Width < 32 || thumb.Height < 32)
+                return null;
+
+            thumb.AutoOrient();
+            if (thumb.Width > (uint)size || thumb.Height > (uint)size)
+                thumb.Thumbnail((uint)size, (uint)size);
+            return MagickImageToBitmapSource(thumb);
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     [ComImport]
@@ -677,10 +796,11 @@ public sealed class ImageLoaderService
     private static BitmapSource? TryGetShellThumbnail(string path, int size, bool cacheOnly)
     {
         IntPtr hBitmap = IntPtr.Zero;
+        IShellItemImageFactory? factory = null;
         try
         {
             var guid = new Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b");
-            SHCreateItemFromParsingName(path, IntPtr.Zero, ref guid, out var factory);
+            SHCreateItemFromParsingName(path, IntPtr.Zero, ref guid, out factory);
             // SIIGBF_RESIZETOFIT (0x00) | optional SIIGBF_INCACHEONLY (0x100) — cap thumbnail to requested size
             int flags = cacheOnly ? 0x100 : 0x00;
             factory.GetImage(new SIZE { cx = size, cy = size }, flags, out hBitmap);
@@ -699,6 +819,8 @@ public sealed class ImageLoaderService
         {
             if (hBitmap != IntPtr.Zero)
                 DeleteObject(hBitmap);
+            if (factory is not null)
+                Marshal.ReleaseComObject(factory);
         }
     }
 }

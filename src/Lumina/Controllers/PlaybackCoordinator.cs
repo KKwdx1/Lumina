@@ -15,8 +15,12 @@ public sealed class PlaybackCoordinator : IDisposable
     private readonly Action<IntPtr> _disableWindowIme;
     private readonly Dispatcher _dispatcher;
 
-    private bool _mpvInitialized;
-    private bool _mpvInitFailed;
+    private readonly object _initLock = new();
+    private Task? _initTask;
+    private CancellationTokenSource? _warmupCts;
+    private volatile bool _mpvInitialized;
+    private volatile bool _mpvInitFailed;
+    private volatile bool _disposed;
     private int _activeMp3Jobs;
 
     public bool IsInitialized => _mpvInitialized;
@@ -31,6 +35,7 @@ public sealed class PlaybackCoordinator : IDisposable
         Action<IntPtr> disableWindowIme,
         Dispatcher dispatcher,
         Action onFileLoaded,
+        Action onFirstFrameReady,
         Action onEndOfFile)
     {
         _mpv = mpv;
@@ -42,26 +47,118 @@ public sealed class PlaybackCoordinator : IDisposable
         _dispatcher = dispatcher;
 
         _mpv.FileLoaded += onFileLoaded;
+        _mpv.VideoFirstFrameReady += onFirstFrameReady;
         _mpv.PositionChanged += pos => _dispatcher.BeginInvoke(() => _getHud()?.UpdateVideoTime(pos, _mpv.Duration));
         _mpv.DurationChanged += dur => _dispatcher.BeginInvoke(() => _getHud()?.UpdateVideoTime(_mpv.Position, dur));
         _mpv.PauseChanged += paused => _dispatcher.BeginInvoke(() => _getHud()?.UpdateVideoPlayState(paused));
         _mpv.EndOfFileReached += onEndOfFile;
     }
 
+    public async Task WarmUpAsync(int delayMs = 300)
+    {
+        if (_mpvInitialized || _mpvInitFailed || _disposed) return;
+
+        var cts = new CancellationTokenSource();
+        CancellationTokenSource? prev;
+        lock (_initLock)
+        {
+            if (_mpvInitialized || _mpvInitFailed || _disposed)
+            {
+                cts.Dispose();
+                return;
+            }
+            prev = _warmupCts;
+            _warmupCts = cts;
+        }
+        if (prev is not null)
+        {
+            try { prev.Cancel(); } catch { }
+            prev.Dispose();
+        }
+
+        try
+        {
+            if (delayMs > 0)
+                await Task.Delay(delayMs, cts.Token);
+
+            if (cts.Token.IsCancellationRequested || _mpvInitialized || _mpvInitFailed || _disposed)
+                return;
+
+            IntPtr handle = await _dispatcher.InvokeAsync(() =>
+            {
+                if (_disposed) return IntPtr.Zero;
+                var h = _getVideoHandle();
+                _disableWindowIme(h);
+                return h;
+            }, DispatcherPriority.Background, cts.Token);
+
+            if (handle == IntPtr.Zero || cts.Token.IsCancellationRequested || _disposed)
+                return;
+
+            await StartBackgroundInitAsync(handle, showErrorToast: false);
+        }
+        catch (OperationCanceledException) { }
+        catch
+        {
+            // Ignore warm-up errors; EnsureInitialized will surface any real error when user plays a video
+        }
+    }
+
+    private Task StartBackgroundInitAsync(IntPtr handle, bool showErrorToast)
+    {
+        lock (_initLock)
+        {
+            if (_mpvInitialized || _mpvInitFailed || _disposed)
+                return Task.CompletedTask;
+            if (_initTask is not null)
+                return _initTask;
+
+            bool hwdec = _settings.HardwareDecoding;
+            double volume = _settings.Volume;
+            bool muted = _settings.IsMuted;
+            bool loop = _settings.VideoEndAction == VideoEndAction.Loop;
+
+            _initTask = Task.Run(() =>
+            {
+                try
+                {
+                    if (_disposed) return;
+                    _mpv.Initialize(handle, hwdec, volume, muted, loop);
+                    _mpvInitialized = true;
+                }
+                catch (Exception ex)
+                {
+                    _mpvInitFailed = true;
+                    if (showErrorToast)
+                        _dispatcher.BeginInvoke(() => _getHud()?.ShowToast($"影片引擎初始化失敗：{ex.Message}"));
+                }
+            });
+            return _initTask;
+        }
+    }
+
     public void EnsureInitialized()
     {
-        if (_mpvInitialized || _mpvInitFailed) return;
+        if (_mpvInitialized || _mpvInitFailed || _disposed) return;
+
+        Task? pending;
+        lock (_initLock)
+        {
+            pending = _initTask;
+        }
+
+        if (pending is not null)
+        {
+            try { pending.GetAwaiter().GetResult(); } catch { }
+            if (_mpvInitialized || _mpvInitFailed || _disposed) return;
+        }
+
         try
         {
             var handle = _getVideoHandle();
             _disableWindowIme(handle);
-            _mpv.Initialize(
-                handle,
-                _settings.HardwareDecoding,
-                _settings.Volume,
-                _settings.IsMuted,
-                _settings.VideoEndAction == VideoEndAction.Loop);
-            _mpvInitialized = true;
+            var task = StartBackgroundInitAsync(handle, showErrorToast: true);
+            task.GetAwaiter().GetResult();
         }
         catch (Exception ex)
         {
@@ -220,6 +317,18 @@ public sealed class PlaybackCoordinator : IDisposable
 
     public void Dispose()
     {
+        _disposed = true;
+        CancellationTokenSource? cts;
+        lock (_initLock)
+        {
+            cts = _warmupCts;
+            _warmupCts = null;
+        }
+        if (cts is not null)
+        {
+            try { cts.Cancel(); } catch { }
+            cts.Dispose();
+        }
         _mpv.Dispose();
     }
 }

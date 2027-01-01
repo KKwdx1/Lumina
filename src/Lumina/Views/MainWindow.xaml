@@ -95,6 +95,15 @@
             </Image>
         </Grid>
 
+        <!-- Video Poster Placeholder (shown until libmpv outputs its first frame) -->
+        <Image x:Name="VideoPosterImage"
+               Stretch="Uniform"
+               RenderOptions.BitmapScalingMode="HighQuality"
+               HorizontalAlignment="Center"
+               VerticalAlignment="Center"
+               Visibility="Collapsed"
+               IsHitTestVisible="False" />
+
         <!-- Video Viewer Surface (libmpv HWND host) -->
         <wfi:WindowsFormsHost x:Name="VideoHost" Visibility="Collapsed" Background="#0B0C10">
             <wf:Panel x:Name="VideoPanel" BackColor="#0B0C10" />

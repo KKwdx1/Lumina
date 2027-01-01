@@ -27,6 +27,7 @@ public partial class MainWindow : Window, IHudHostActions
     private HelpWindow? _helpWindow;
 
     private CancellationTokenSource? _loadCts;
+    private long _videoSwapGeneration;
     private readonly DispatcherTimer _animTimer = new();
     private int _animFrameIndex;
 
@@ -64,6 +65,7 @@ public partial class MainWindow : Window, IHudHostActions
             WindowChromeController.DisableWindowIme,
             Dispatcher,
             OnMpvFileLoaded,
+            OnMpvFirstFrameReady,
             OnMpvEndOfFile);
 
         _shortcuts = new ShortcutRouter(
@@ -104,6 +106,7 @@ public partial class MainWindow : Window, IHudHostActions
             {
                 OpenPath(initialPath);
             }
+            _ = _playback.WarmUpAsync(300);
         };
 
         LocationChanged += (_, _) => _windowChrome.SyncHudBounds();
@@ -154,6 +157,7 @@ public partial class MainWindow : Window, IHudHostActions
         _hud.MediaViewportPaddingChanged += margin =>
         {
             VideoHost.Margin = margin;
+            VideoPosterImage.Margin = margin;
             PhotoViewport.Margin = margin;
         };
         _hud.BindPlaylist(_navigator.Items);
@@ -212,10 +216,17 @@ public partial class MainWindow : Window, IHudHostActions
     public void OpenPath(string path)
     {
         if (string.IsNullOrWhiteSpace(path)) return;
+        _ = OpenPathAsync(path);
+    }
+
+    private async Task OpenPathAsync(string path)
+    {
         EndPhotoCrop();
 
         string? prevFolder = _navigator.CurrentFolder;
-        bool loaded = _navigator.LoadFromPath(path, _settings.SortMode);
+        ActivateWindow();
+
+        bool loaded = await _navigator.LoadFromPathAsync(path, _settings.SortMode);
         if (loaded && !string.Equals(prevFolder, _navigator.CurrentFolder, StringComparison.OrdinalIgnoreCase))
         {
             _imageLoader.ClearCache();
@@ -224,7 +235,6 @@ public partial class MainWindow : Window, IHudHostActions
         {
             _hud?.ShowToast("此路徑中找不到支援的相片或影片");
         }
-        ActivateWindow();
     }
 
     public void ActivateWindow()
@@ -309,9 +319,12 @@ public partial class MainWindow : Window, IHudHostActions
 
             if (item is null)
             {
+                Interlocked.Increment(ref _videoSwapGeneration);
                 StopVideo();
                 _photoViewport.SetCurrentImage(null);
                 PhotoViewport.Visibility = Visibility.Collapsed;
+                VideoPosterImage.Visibility = Visibility.Collapsed;
+                VideoPosterImage.Source = null;
                 VideoHost.Visibility = Visibility.Collapsed;
                 WelcomePanel.Visibility = Visibility.Visible;
                 Title = "Lumina";
@@ -328,7 +341,7 @@ public partial class MainWindow : Window, IHudHostActions
 
             if (item.IsVideo)
             {
-                await ShowVideoAsync(item);
+                await ShowVideoAsync(item, ct);
             }
             else
             {
@@ -354,14 +367,27 @@ public partial class MainWindow : Window, IHudHostActions
 
     private async Task ShowImageAsync(MediaItem item, CancellationToken ct)
     {
-        StopVideo();
-        VideoHost.Visibility = Visibility.Collapsed;
+        Interlocked.Increment(ref _videoSwapGeneration);
+
+        var loadTask = _imageLoader.LoadAsync(item, ct);
+
+        // Progressive swap: if full image isn't cached yet, show existing thumbnail immediately before hiding video
+        if (!loadTask.IsCompleted && item.Thumbnail is not null)
+        {
+            ResetPhotoTransform();
+            _photoViewport.SetCurrentImage(null);
+            PhotoImage.Source = item.Thumbnail;
+        }
+
         PhotoViewport.Visibility = Visibility.Visible;
+        VideoPosterImage.Visibility = Visibility.Collapsed;
+        VideoPosterImage.Source = null;
+        VideoHost.Visibility = Visibility.Collapsed;
+        StopVideo();
 
         _hud?.SetMode(true, isVideo: false, isCropActive: false);
 
         // Only show loading badge if decoding takes >120ms (avoids flicker on cached/fast images)
-        var loadTask = _imageLoader.LoadAsync(item, ct);
         if (!loadTask.IsCompleted)
         {
             var delayTask = Task.Delay(120, ct);
@@ -550,15 +576,69 @@ public partial class MainWindow : Window, IHudHostActions
     // Video Playback (libmpv) & Background MP3 Conversion
     // =========================================================================
 
-    private Task ShowVideoAsync(MediaItem item)
+    private Task ShowVideoAsync(MediaItem item, CancellationToken ct)
     {
+        long gen = Interlocked.Increment(ref _videoSwapGeneration);
+
         PhotoViewport.Visibility = Visibility.Collapsed;
         _photoViewport.SetCurrentImage(null);
-        VideoHost.Visibility = Visibility.Visible;
+
+        // Swap-on-First-Frame: keep VideoHost Hidden (preserving non-zero layout bounds for D3D11)
+        // and show the video's thumbnail poster until libmpv emits its first decoded frame.
+        VideoHost.Visibility = Visibility.Hidden;
+        VideoPosterImage.Source = item.Thumbnail;
+        VideoPosterImage.Visibility = Visibility.Visible;
+
+        if (item.Thumbnail is null)
+        {
+            _ = LoadVideoPosterFallbackAsync(item, gen, ct);
+        }
 
         _hud?.SetMode(true, isVideo: true, isCropActive: false);
         _playback.LoadVideo(item);
+        _ = RevealVideoHostAfterTimeoutAsync(gen, ct);
         return Task.CompletedTask;
+    }
+
+    private async Task LoadVideoPosterFallbackAsync(MediaItem item, long gen, CancellationToken ct)
+    {
+        try
+        {
+            var thumb = await ImageLoaderService.LoadThumbnailAsync(item, 256, ct);
+            if (thumb is null || ct.IsCancellationRequested) return;
+            if (Volatile.Read(ref _videoSwapGeneration) == gen && VideoPosterImage.Visibility == Visibility.Visible)
+            {
+                VideoPosterImage.Source = thumb;
+            }
+        }
+        catch { }
+    }
+
+    private async Task RevealVideoHostAfterTimeoutAsync(long gen, CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(1500, ct);
+            if (!ct.IsCancellationRequested)
+                RevealVideoHost(gen);
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private void OnMpvFirstFrameReady()
+    {
+        long gen = Volatile.Read(ref _videoSwapGeneration);
+        Dispatcher.BeginInvoke(() => RevealVideoHost(gen));
+    }
+
+    private void RevealVideoHost(long expectedGen)
+    {
+        if (Volatile.Read(ref _videoSwapGeneration) != expectedGen) return;
+        if (CurrentMediaItem?.IsVideo != true) return;
+
+        VideoHost.Visibility = Visibility.Visible;
+        VideoPosterImage.Visibility = Visibility.Collapsed;
+        VideoPosterImage.Source = null;
     }
 
     private void StopVideo() => _playback.Stop();

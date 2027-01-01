@@ -36,6 +36,7 @@ public sealed class MpvPlayer : IDisposable
     private const int MPV_EVENT_SHUTDOWN = 1;
     private const int MPV_EVENT_END_FILE = 7;
     private const int MPV_EVENT_FILE_LOADED = 8;
+    private const int MPV_EVENT_PLAYBACK_RESTART = 21;
     private const int MPV_EVENT_PROPERTY_CHANGE = 22;
 
     private const int MPV_END_FILE_REASON_EOF = 0;
@@ -109,6 +110,9 @@ public sealed class MpvPlayer : IDisposable
     private IntPtr _handle;
     private Thread? _eventThread;
     private volatile bool _disposed;
+    private volatile bool _awaitingFirstFrame;
+    private volatile bool _playbackRestarted;
+    private volatile bool _coreIdle = true;
     private readonly object _lock = new();
 
     public bool IsInitialized => _handle != IntPtr.Zero && !_disposed;
@@ -118,6 +122,7 @@ public sealed class MpvPlayer : IDisposable
     public double Speed { get; private set; } = 1.0;
 
     public event Action? FileLoaded;
+    public event Action? VideoFirstFrameReady;
     public event Action? EndOfFileReached;
     public event Action<double>? PositionChanged;
     public event Action<double>? DurationChanged;
@@ -127,40 +132,21 @@ public sealed class MpvPlayer : IDisposable
     {
         lock (_lock)
         {
-            if (_handle != IntPtr.Zero) return;
+            if (_handle != IntPtr.Zero || _disposed) return;
 
-            _handle = mpv_create();
-            if (_handle == IntPtr.Zero)
-                throw new InvalidOperationException("無法建立 libmpv 執行個體（請確認 libmpv-2.dll 存在）");
-
-            mpv_set_option_string(_handle, "wid", windowHandle.ToInt64().ToString(CultureInfo.InvariantCulture));
-            mpv_set_option_string(_handle, "vo", "gpu");
-            mpv_set_option_string(_handle, "gpu-api", "auto");
-            mpv_set_option_string(_handle, "hwdec", hardwareDecoding ? "auto-safe" : "no");
-            mpv_set_option_string(_handle, "sub-auto", "fuzzy");
-            mpv_set_option_string(_handle, "keep-open", "yes");
-            mpv_set_option_string(_handle, "osc", "no");
-            mpv_set_option_string(_handle, "osd-level", "0");
-            mpv_set_option_string(_handle, "input-default-bindings", "no");
-            mpv_set_option_string(_handle, "input-vo-keyboard", "no");
-            mpv_set_option_string(_handle, "input-cursor", "no");
-            mpv_set_option_string(_handle, "cursor-autohide", "no");
-            mpv_set_option_string(_handle, "volume", Math.Clamp(initialVolume, 0, 150).ToString("0", CultureInfo.InvariantCulture));
-            mpv_set_option_string(_handle, "mute", initialMuted ? "yes" : "no");
-            mpv_set_option_string(_handle, "loop-file", loopFile ? "inf" : "no");
-
-            int res = mpv_initialize(_handle);
+            int res = TryCreateAndInitialize(windowHandle, "d3d11", hardwareDecoding, initialVolume, initialMuted, loopFile);
             if (res < 0)
             {
-                mpv_terminate_destroy(_handle);
-                _handle = IntPtr.Zero;
-                throw new InvalidOperationException($"libmpv 初始化失敗 (錯誤碼 {res})");
+                res = TryCreateAndInitialize(windowHandle, "auto", hardwareDecoding, initialVolume, initialMuted, loopFile);
             }
+            if (res < 0)
+                throw new InvalidOperationException($"libmpv 初始化失敗 (錯誤碼 {res})");
 
             mpv_observe_property(_handle, 1, "time-pos", MPV_FORMAT_DOUBLE);
             mpv_observe_property(_handle, 2, "duration", MPV_FORMAT_DOUBLE);
             mpv_observe_property(_handle, 3, "pause", MPV_FORMAT_FLAG);
             mpv_observe_property(_handle, 4, "eof-reached", MPV_FORMAT_FLAG);
+            mpv_observe_property(_handle, 5, "core-idle", MPV_FORMAT_FLAG);
 
             _eventThread = new Thread(EventLoop)
             {
@@ -171,11 +157,55 @@ public sealed class MpvPlayer : IDisposable
         }
     }
 
+    private int TryCreateAndInitialize(
+        IntPtr windowHandle,
+        string gpuApi,
+        bool hardwareDecoding,
+        double initialVolume,
+        bool initialMuted,
+        bool loopFile)
+    {
+        IntPtr ctx = mpv_create();
+        if (ctx == IntPtr.Zero)
+            throw new InvalidOperationException("無法建立 libmpv 執行個體（請確認 libmpv-2.dll 存在）");
+
+        mpv_set_option_string(ctx, "wid", windowHandle.ToInt64().ToString(CultureInfo.InvariantCulture));
+        mpv_set_option_string(ctx, "vo", "gpu");
+        mpv_set_option_string(ctx, "gpu-api", gpuApi);
+        mpv_set_option_string(ctx, "hwdec", hardwareDecoding ? "auto-safe" : "no");
+        mpv_set_option_string(ctx, "idle", "yes");
+        mpv_set_option_string(ctx, "demuxer-readahead-secs", "2");
+        mpv_set_option_string(ctx, "hr-seek", "no");
+        mpv_set_option_string(ctx, "sub-auto", "fuzzy");
+        mpv_set_option_string(ctx, "keep-open", "yes");
+        mpv_set_option_string(ctx, "osc", "no");
+        mpv_set_option_string(ctx, "osd-level", "0");
+        mpv_set_option_string(ctx, "input-default-bindings", "no");
+        mpv_set_option_string(ctx, "input-vo-keyboard", "no");
+        mpv_set_option_string(ctx, "input-cursor", "no");
+        mpv_set_option_string(ctx, "cursor-autohide", "no");
+        mpv_set_option_string(ctx, "volume", Math.Clamp(initialVolume, 0, 150).ToString("0", CultureInfo.InvariantCulture));
+        mpv_set_option_string(ctx, "mute", initialMuted ? "yes" : "no");
+        mpv_set_option_string(ctx, "loop-file", loopFile ? "inf" : "no");
+
+        int res = mpv_initialize(ctx);
+        if (res < 0)
+        {
+            mpv_terminate_destroy(ctx);
+            return res;
+        }
+
+        _handle = ctx;
+        return 0;
+    }
+
     public void LoadFile(string path)
     {
         if (!IsInitialized) return;
         Duration = 0;
         Position = 0;
+        _awaitingFirstFrame = true;
+        _playbackRestarted = false;
         SetProperty("pause", "no");
         Command("loadfile", path, "replace");
     }
@@ -183,6 +213,8 @@ public sealed class MpvPlayer : IDisposable
     public void Stop()
     {
         if (!IsInitialized) return;
+        _awaitingFirstFrame = false;
+        _playbackRestarted = false;
         Command("stop");
         Duration = 0;
         Position = 0;
@@ -402,6 +434,11 @@ public sealed class MpvPlayer : IDisposable
                     FileLoaded?.Invoke();
                     break;
 
+                case MPV_EVENT_PLAYBACK_RESTART:
+                    _playbackRestarted = true;
+                    TryNotifyFirstFrameReady();
+                    break;
+
                 case MPV_EVENT_END_FILE:
                     if (ev.Data != IntPtr.Zero)
                     {
@@ -435,10 +472,23 @@ public sealed class MpvPlayer : IDisposable
                                 bool eof = Marshal.ReadInt32(prop.Data) != 0;
                                 if (eof) EndOfFileReached?.Invoke();
                                 break;
+                            case 5 when prop.Format == MPV_FORMAT_FLAG:
+                                _coreIdle = Marshal.ReadInt32(prop.Data) != 0;
+                                if (!_coreIdle) TryNotifyFirstFrameReady();
+                                break;
                         }
                     }
                     break;
             }
+        }
+    }
+
+    private void TryNotifyFirstFrameReady()
+    {
+        if (_awaitingFirstFrame && _playbackRestarted && !_coreIdle)
+        {
+            _awaitingFirstFrame = false;
+            VideoFirstFrameReady?.Invoke();
         }
     }
 
