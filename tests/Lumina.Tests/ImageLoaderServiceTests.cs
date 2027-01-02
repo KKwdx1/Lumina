@@ -274,4 +274,63 @@ public sealed class ImageLoaderServiceTests : IDisposable
             ImageLoaderService.MinDynamicCacheBytes,
             ImageLoaderService.MaxDynamicCacheBytes);
     }
+
+    [Fact]
+    public void TryDecodeWicThumbnail_AppliesExifOrientationAndBoundsWithoutUpscaling()
+    {
+        var method = typeof(ImageLoaderService).GetMethod(
+            "TryDecodeWicThumbnail",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(method);
+
+        // 1. EXIF Orientation = RightTop (6) on 400x200 JPEG should become 128x256
+        string rotatedPath = Path.Combine(_tempDir, "rotated_exif6.jpg");
+        using (var img = new MagickImage(MagickColors.CornflowerBlue, 400, 200))
+        {
+            img.Format = MagickFormat.Jpeg;
+            var profile = new ExifProfile();
+            profile.SetValue(ExifTag.Orientation, (ushort)6);
+            img.SetProfile(profile);
+            img.Orientation = OrientationType.RightTop;
+            img.Write(rotatedPath);
+        }
+
+        var rotated = (System.Windows.Media.Imaging.BitmapSource?)method!.Invoke(null, [rotatedPath, 256]);
+        Assert.NotNull(rotated);
+        Assert.Equal(128, rotated!.PixelWidth);
+        Assert.Equal(256, rotated.PixelHeight);
+
+        // 2. Tall portrait 1000x4000 should bound longest edge to 256 -> 64x256
+        string tallPath = CreateSamplePng("tall.png", 1000, 4000);
+        var tall = (System.Windows.Media.Imaging.BitmapSource?)method.Invoke(null, [tallPath, 256]);
+        Assert.NotNull(tall);
+        Assert.Equal(64, tall!.PixelWidth);
+        Assert.Equal(256, tall.PixelHeight);
+
+        // 3. Tiny 32x32 image should NOT upscale to 256x256
+        string tinyPath = CreateSamplePng("tiny.png", 32, 32);
+        var tiny = (System.Windows.Media.Imaging.BitmapSource?)method.Invoke(null, [tinyPath, 256]);
+        Assert.NotNull(tiny);
+        Assert.Equal(32, tiny!.PixelWidth);
+        Assert.Equal(32, tiny.PixelHeight);
+    }
+
+    [Fact]
+    public void AcquireOrEnqueueThumbWork_DifferentSizes_UseDistinctWorkItems()
+    {
+        string path = CreateSamplePng("multi-size.png", 128, 128);
+        var item = CreateMediaItem(path);
+
+        var method = typeof(ImageLoaderService).GetMethod(
+            "AcquireOrEnqueueThumbWork",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(method);
+
+        var work64 = method!.Invoke(null, [item, 64]);
+        var work256 = method.Invoke(null, [item, 256]);
+
+        Assert.NotNull(work64);
+        Assert.NotNull(work256);
+        Assert.NotSame(work64, work256);
+    }
 }

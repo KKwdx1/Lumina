@@ -662,9 +662,11 @@ public sealed class ImageLoaderService
         }
     }
 
+    private static string MakeThumbKey(string fullPath, int size) => $"{fullPath}|{size}";
+
     private static SharedThumbWork AcquireOrEnqueueThumbWork(MediaItem item, int size)
     {
-        string pathKey = item.FullPath;
+        string pathKey = MakeThumbKey(item.FullPath, size);
         while (true)
         {
             if (_thumbInflight.TryGetValue(pathKey, out var existing))
@@ -729,20 +731,86 @@ public sealed class ImageLoaderService
     {
         try
         {
+            int pixelW;
+            int pixelH;
+            ushort orientation = 1;
+
+            using (var probeStream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                var decoder = BitmapDecoder.Create(probeStream, BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.None);
+                if (decoder.Frames.Count == 0) return null;
+                var frame = decoder.Frames[0];
+                pixelW = frame.PixelWidth;
+                pixelH = frame.PixelHeight;
+                if (frame.Metadata is BitmapMetadata meta)
+                {
+                    orientation = TryReadExifOrientation(meta);
+                }
+            }
+
             using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
             var bi = new BitmapImage();
             bi.BeginInit();
             bi.CacheOption = BitmapCacheOption.OnLoad;
-            bi.DecodePixelWidth = size;
+            // Bound longest edge to size without upscaling smaller images
+            if (Math.Max(pixelW, pixelH) > size)
+            {
+                if (pixelW >= pixelH)
+                    bi.DecodePixelWidth = size;
+                else
+                    bi.DecodePixelHeight = size;
+            }
             bi.StreamSource = fs;
             bi.EndInit();
             bi.Freeze();
-            return bi;
+
+            return ApplyExifOrientation(bi, orientation);
         }
         catch
         {
             return null;
         }
+    }
+
+    private static ushort TryReadExifOrientation(BitmapMetadata meta)
+    {
+        try
+        {
+            object? val = meta.GetQuery("/app1/ifd/{ushort=274}")
+                ?? meta.GetQuery("System.Photo.Orientation");
+            if (val is not null)
+                return Convert.ToUInt16(val);
+        }
+        catch { }
+        return 1;
+    }
+
+    private static BitmapSource ApplyExifOrientation(BitmapSource source, ushort orientation)
+    {
+        Transform? transform = orientation switch
+        {
+            2 => new ScaleTransform(-1, 1),
+            3 => new RotateTransform(180),
+            4 => new ScaleTransform(1, -1),
+            5 => CreateFlipRotateTransform(flipX: true, angle: 90),
+            6 => new RotateTransform(90),
+            7 => CreateFlipRotateTransform(flipX: true, angle: 270),
+            8 => new RotateTransform(270),
+            _ => null
+        };
+        if (transform is null) return source;
+
+        var transformed = new TransformedBitmap(source, transform);
+        transformed.Freeze();
+        return transformed;
+    }
+
+    private static Transform CreateFlipRotateTransform(bool flipX, double angle)
+    {
+        var group = new TransformGroup();
+        group.Children.Add(new ScaleTransform(flipX ? -1 : 1, flipX ? 1 : -1));
+        group.Children.Add(new RotateTransform(angle));
+        return group;
     }
 
     private static BitmapSource? TryDecodeEmbeddedExifThumbnail(string path, int size)

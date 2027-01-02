@@ -204,6 +204,7 @@ public sealed class MpvPlayer : IDisposable
         if (!IsInitialized) return;
         Duration = 0;
         Position = 0;
+        _coreIdle = true;
         _awaitingFirstFrame = true;
         _playbackRestarted = false;
         SetProperty("pause", "no");
@@ -213,6 +214,7 @@ public sealed class MpvPlayer : IDisposable
     public void Stop()
     {
         if (!IsInitialized) return;
+        _coreIdle = true;
         _awaitingFirstFrame = false;
         _playbackRestarted = false;
         Command("stop");

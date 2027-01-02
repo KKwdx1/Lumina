@@ -28,6 +28,7 @@ public partial class MainWindow : Window, IHudHostActions
 
     private CancellationTokenSource? _loadCts;
     private long _videoSwapGeneration;
+    private long _openPathGeneration;
     private readonly DispatcherTimer _animTimer = new();
     private int _animFrameIndex;
 
@@ -221,16 +222,28 @@ public partial class MainWindow : Window, IHudHostActions
 
     private async Task OpenPathAsync(string path)
     {
+        long openGen = Interlocked.Increment(ref _openPathGeneration);
         EndPhotoCrop();
 
         string? prevFolder = _navigator.CurrentFolder;
-        ActivateWindow();
+        string? targetFolder = Directory.Exists(path)
+            ? Path.GetFullPath(path)
+            : File.Exists(path)
+                ? Path.GetDirectoryName(Path.GetFullPath(path))
+                : null;
 
-        bool loaded = await _navigator.LoadFromPathAsync(path, _settings.SortMode);
-        if (loaded && !string.Equals(prevFolder, _navigator.CurrentFolder, StringComparison.OrdinalIgnoreCase))
+        // Clear previous folder's image cache BEFORE LoadFromPathAsync triggers First-Frame First decoding
+        if (!string.IsNullOrEmpty(targetFolder) &&
+            !string.Equals(prevFolder, targetFolder, StringComparison.OrdinalIgnoreCase))
         {
             _imageLoader.ClearCache();
         }
+
+        ActivateWindow();
+
+        bool loaded = await _navigator.LoadFromPathAsync(path, _settings.SortMode);
+        if (Volatile.Read(ref _openPathGeneration) != openGen) return;
+
         if (!loaded)
         {
             _hud?.ShowToast("此路徑中找不到支援的相片或影片");
@@ -576,7 +589,7 @@ public partial class MainWindow : Window, IHudHostActions
     // Video Playback (libmpv) & Background MP3 Conversion
     // =========================================================================
 
-    private Task ShowVideoAsync(MediaItem item, CancellationToken ct)
+    private async Task ShowVideoAsync(MediaItem item, CancellationToken ct)
     {
         long gen = Interlocked.Increment(ref _videoSwapGeneration);
 
@@ -595,9 +608,9 @@ public partial class MainWindow : Window, IHudHostActions
         }
 
         _hud?.SetMode(true, isVideo: true, isCropActive: false);
-        _playback.LoadVideo(item);
+        await _playback.LoadVideoAsync(item, ct);
+        if (ct.IsCancellationRequested || Volatile.Read(ref _videoSwapGeneration) != gen) return;
         _ = RevealVideoHostAfterTimeoutAsync(gen, ct);
-        return Task.CompletedTask;
     }
 
     private async Task LoadVideoPosterFallbackAsync(MediaItem item, long gen, CancellationToken ct)

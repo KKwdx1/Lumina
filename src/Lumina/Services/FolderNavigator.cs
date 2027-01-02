@@ -11,6 +11,7 @@ public sealed class FolderNavigator : IDisposable
     private FileSystemWatcher? _watcher;
     private System.Timers.Timer? _debounceTimer;
     private CancellationTokenSource? _scanCts;
+    private int _scanVersion;
     private string? _currentFolder;
     private int _currentIndex = -1;
     private int _lastMoveDirection = 1;
@@ -30,6 +31,7 @@ public sealed class FolderNavigator : IDisposable
 
     public bool LoadFromPath(string path, SortMode sortMode)
     {
+        Interlocked.Increment(ref _scanVersion);
         CancelPendingScan();
         _sortMode = sortMode;
         if (!TryResolveTarget(path, out string? folder, out string? targetFile) || string.IsNullOrEmpty(folder))
@@ -50,6 +52,7 @@ public sealed class FolderNavigator : IDisposable
 
     public async Task<bool> LoadFromPathAsync(string path, SortMode sortMode)
     {
+        int scanVersion = Interlocked.Increment(ref _scanVersion);
         CancelPendingScan();
         _sortMode = sortMode;
         if (!TryResolveTarget(path, out string? folder, out string? targetFile) || string.IsNullOrEmpty(folder))
@@ -116,6 +119,12 @@ public sealed class FolderNavigator : IDisposable
         if (ct.IsCancellationRequested || !string.Equals(_currentFolder, folder, StringComparison.OrdinalIgnoreCase))
             return _items.Count > 0;
 
+        if (Volatile.Read(ref _scanVersion) != scanVersion)
+        {
+            // Sort mode changed (or another refresh ran) while scanning; apply current sort mode
+            sorted = SortList(sorted, _sortMode);
+        }
+
         string? keepPath = CurrentItem?.FullPath ?? targetFile;
         _items.ReplaceAll(sorted);
 
@@ -181,6 +190,7 @@ public sealed class FolderNavigator : IDisposable
     public void SetSortMode(SortMode mode)
     {
         if (_sortMode == mode && mode != SortMode.Random) return;
+        Interlocked.Increment(ref _scanVersion);
         _sortMode = mode;
         var currentPath = CurrentItem?.FullPath;
         if (!string.IsNullOrEmpty(_currentFolder))
@@ -463,6 +473,7 @@ public sealed class FolderNavigator : IDisposable
         string? folder = _currentFolder;
         if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder)) return;
 
+        int scanVersion = Interlocked.Increment(ref _scanVersion);
         var oldCurrentItem = CurrentItem;
         var oldCurrentPath = oldCurrentItem?.FullPath;
         var sortMode = _sortMode;
@@ -475,7 +486,8 @@ public sealed class FolderNavigator : IDisposable
         }
         catch { return; }
 
-        if (!string.Equals(_currentFolder, folder, StringComparison.OrdinalIgnoreCase))
+        if (Volatile.Read(ref _scanVersion) != scanVersion ||
+            !string.Equals(_currentFolder, folder, StringComparison.OrdinalIgnoreCase))
             return;
 
         bool currentStillExists = !string.IsNullOrEmpty(oldCurrentPath) && File.Exists(oldCurrentPath);

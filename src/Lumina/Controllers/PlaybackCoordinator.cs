@@ -20,6 +20,8 @@ public sealed class PlaybackCoordinator : IDisposable
     private CancellationTokenSource? _warmupCts;
     private volatile bool _mpvInitialized;
     private volatile bool _mpvInitFailed;
+    private volatile string? _mpvInitError;
+    private volatile bool _mpvErrorShown;
     private volatile bool _disposed;
     private int _activeMp3Jobs;
 
@@ -128,18 +130,73 @@ public sealed class PlaybackCoordinator : IDisposable
                 }
                 catch (Exception ex)
                 {
+                    _mpvInitError = ex.Message;
                     _mpvInitFailed = true;
                     if (showErrorToast)
-                        _dispatcher.BeginInvoke(() => _getHud()?.ShowToast($"影片引擎初始化失敗：{ex.Message}"));
+                        SurfaceInitFailureIfNeeded();
                 }
             });
             return _initTask;
         }
     }
 
+    private void SurfaceInitFailureIfNeeded()
+    {
+        if (_disposed || !_mpvInitFailed || _mpvErrorShown) return;
+        _mpvErrorShown = true;
+        string msg = _mpvInitError ?? "未知錯誤";
+        _dispatcher.BeginInvoke(() => _getHud()?.ShowToast($"影片引擎初始化失敗：{msg}"));
+    }
+
+    public async Task EnsureInitializedAsync(CancellationToken ct = default)
+    {
+        if (_mpvInitialized || _disposed) return;
+        if (_mpvInitFailed)
+        {
+            SurfaceInitFailureIfNeeded();
+            return;
+        }
+
+        Task? pending;
+        lock (_initLock)
+        {
+            pending = _initTask;
+        }
+
+        if (pending is not null)
+        {
+            try { await pending.WaitAsync(ct); } catch (OperationCanceledException) { return; } catch { }
+            if (_mpvInitialized || _disposed) return;
+            if (_mpvInitFailed)
+            {
+                SurfaceInitFailureIfNeeded();
+                return;
+            }
+        }
+
+        try
+        {
+            var handle = _getVideoHandle();
+            _disableWindowIme(handle);
+            await StartBackgroundInitAsync(handle, showErrorToast: true).WaitAsync(ct);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            _mpvInitError = ex.Message;
+            _mpvInitFailed = true;
+            SurfaceInitFailureIfNeeded();
+        }
+    }
+
     public void EnsureInitialized()
     {
-        if (_mpvInitialized || _mpvInitFailed || _disposed) return;
+        if (_mpvInitialized || _disposed) return;
+        if (_mpvInitFailed)
+        {
+            SurfaceInitFailureIfNeeded();
+            return;
+        }
 
         Task? pending;
         lock (_initLock)
@@ -150,20 +207,53 @@ public sealed class PlaybackCoordinator : IDisposable
         if (pending is not null)
         {
             try { pending.GetAwaiter().GetResult(); } catch { }
-            if (_mpvInitialized || _mpvInitFailed || _disposed) return;
+            if (_mpvInitialized || _disposed) return;
+            if (_mpvInitFailed)
+            {
+                SurfaceInitFailureIfNeeded();
+                return;
+            }
         }
 
         try
         {
             var handle = _getVideoHandle();
             _disableWindowIme(handle);
-            var task = StartBackgroundInitAsync(handle, showErrorToast: true);
-            task.GetAwaiter().GetResult();
+            lock (_initLock)
+            {
+                if (_mpvInitialized || _disposed) return;
+                if (_mpvInitFailed)
+                {
+                    SurfaceInitFailureIfNeeded();
+                    return;
+                }
+                _mpv.Initialize(
+                    handle,
+                    _settings.HardwareDecoding,
+                    _settings.Volume,
+                    _settings.IsMuted,
+                    _settings.VideoEndAction == VideoEndAction.Loop);
+                _mpvInitialized = true;
+            }
         }
         catch (Exception ex)
         {
+            _mpvInitError = ex.Message;
             _mpvInitFailed = true;
-            _getHud()?.ShowToast($"影片引擎初始化失敗：{ex.Message}");
+            SurfaceInitFailureIfNeeded();
+        }
+    }
+
+    public async Task LoadVideoAsync(MediaItem item, CancellationToken ct = default)
+    {
+        await EnsureInitializedAsync(ct);
+        if (ct.IsCancellationRequested || _disposed) return;
+        if (_mpvInitialized)
+        {
+            _mpv.SetLoopFile(_settings.VideoEndAction == VideoEndAction.Loop);
+            _mpv.SetSpeed(1.0);
+            _getHud()?.UpdateSpeedUi(1.0);
+            _mpv.LoadFile(item.FullPath);
         }
     }
 

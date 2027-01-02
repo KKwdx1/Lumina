@@ -181,4 +181,54 @@ public class FolderNavigatorTests : IDisposable
         Assert.Single(actions);
         Assert.Equal(System.Collections.Specialized.NotifyCollectionChangedAction.Reset, actions[0]);
     }
+
+    [Fact]
+    public async Task LoadFromPathAsync_SetSortModeDuringScan_AppliesLatestSortMode()
+    {
+        string target = "";
+        for (int i = 0; i < 400; i++)
+        {
+            string p = CreateFile($"img_{i:D4}.jpg");
+            if (i == 0) target = p;
+        }
+
+        using var nav = new FolderNavigator();
+        var loadTask = nav.LoadFromPathAsync(target, SortMode.FileSizeDesc);
+        nav.SetSortMode(SortMode.NaturalName);
+
+        bool loaded = await loadTask;
+
+        Assert.True(loaded);
+        Assert.Equal(SortMode.NaturalName, nav.SortMode);
+        Assert.Equal("img_0000.jpg", nav.Items[0].FileName);
+        Assert.Equal("img_0399.jpg", nav.Items[^1].FileName);
+    }
+
+    [Fact]
+    public async Task RefreshFromWatcherAsync_DiscardsStaleResultAfterSetSortMode()
+    {
+        string first = "";
+        for (int i = 0; i < 200; i++)
+        {
+            string p = CreateFile($"w_{i:D4}.jpg");
+            if (i == 0) first = p;
+        }
+
+        using var nav = new FolderNavigator();
+        Assert.True(nav.LoadFromPath(first, SortMode.NaturalName));
+
+        var refreshMethod = typeof(FolderNavigator).GetMethod(
+            "RefreshFromWatcherAsync",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(refreshMethod);
+
+        var refreshTask = (Task)refreshMethod!.Invoke(nav, null)!;
+        nav.SetSortMode(SortMode.Random);
+        var expectedOrder = nav.Items.Select(x => x.FileName).ToArray();
+
+        await refreshTask;
+
+        Assert.Equal(SortMode.Random, nav.SortMode);
+        Assert.Equal(expectedOrder, nav.Items.Select(x => x.FileName).ToArray());
+    }
 }
