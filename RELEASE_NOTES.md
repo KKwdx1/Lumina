@@ -1,5 +1,22 @@
 # Lumina Release Notes
 
+## v1.1.3 (2027-01-02)
+
+### Bug Fixes & Stability (Post-Review Hardening)
+- **Playback Initialization Error Surfacing & Deadlock Avoidance:** Recorded initialization errors in `PlaybackCoordinator` so a failed `WarmUpAsync()` surfaces the error toast once when the user opens a video; added `EnsureInitializedAsync()` / `LoadVideoAsync()` so `MainWindow.ShowVideoAsync()` awaits pending background initialization without blocking the UI thread.
+- **Cross-Folder Cache Preservation:** Updated `MainWindow.OpenPathAsync()` to clear the previous folder's image cache *before* `FolderNavigator.LoadFromPathAsync()` triggers First-Frame-First decoding, and added a generation guard (`_openPathGeneration`) to ignore stale overlapping open requests.
+- **EXIF-Aware & Bounded WIC Thumbnails:** Updated `ImageLoaderService.TryDecodeWicThumbnail()` to read EXIF Orientation (`/app1/ifd/{ushort=274}` with `System.Photo.Orientation` fallback), apply `TransformedBitmap` rotation/flip, bound only the longest edge to `size`, and avoid upscaling images smaller than `size`.
+- **Thumbnail Dedup Key Includes Size:** Keyed `_thumbInflight` by `"{fullPath}|{size}"` so concurrent callers requesting larger thumbnails (e.g. video poster fallback) do not receive smaller in-flight thumbnails.
+- **Folder Scan & Watcher Race Protection:** Added `_scanVersion` in `FolderNavigator` so `LoadFromPathAsync()` re-sorts with the latest `_sortMode` if sorting changed mid-scan, and `RefreshFromWatcherAsync()` discards stale results.
+- **Video Transition State Reset:** Reset `_coreIdle = true` in `MpvPlayer.LoadFile()` and `MpvPlayer.Stop()` to prevent premature `VideoFirstFrameReady` on rapid video-to-video switches.
+
+### Testing & Versioning
+- Added 4 regression tests covering `LoadFromPathAsync` / `RefreshFromWatcherAsync` sort races, EXIF orientation + bounded WIC thumbnail decoding without upscaling, and size-distinct `_thumbInflight` work items (`66 / 66` tests pass in `Release`).
+- Verified live `Lumina.exe` (`Release`) startup, photo ↔ video switching, cross-folder IPC open, and missing `libmpv-2.dll` launch/shutdown.
+- Updated application version to `1.1.3` in `src/Lumina/Lumina.csproj` and `src/Lumina/Views/HelpWindow.xaml`.
+
+---
+
 ## v1.1.2 (2027-01-01)
 
 ### Performance & Media Switching
